@@ -417,45 +417,12 @@ void MoveGen::generate_evasions(const Board& board, MoveList& moves) {
 }
 
 bool MoveGen::is_legal(const Board& board, Move m) {
-    if (m.is_none()) return false;
+    if (!is_pseudo_legal(board, m)) return false;
 
     Color us = board.side_to_move();
+    Color them = ~us;
     Square from = m.from();
     Square to = m.to();
-
-    Piece pc = board.piece_on(from);
-    if (pc == NO_PIECE || color_of(pc) != us) {
-        return false;
-    }
-
-    if (board.pieces(us) & square_bb(to)) {
-        return false;
-    }
-
-    Color them = ~us;
-    PieceType pt = type_of(pc);
-
-    // Promotion must be a pawn reaching the last rank with a matching
-    // push/double-push/capture pattern. Without this, a stale TT/killer/
-    // counter move carrying promotion bits for another piece would make
-    // do_move transmute the piece (e.g. king -> queen) and corrupt search.
-    if (m.is_promotion()) {
-        if (pt != PAWN) return false;
-        Rank to_rank = rank_of(to);
-        if (us == WHITE && to_rank != RANK_8) return false;
-        if (us == BLACK && to_rank != RANK_1) return false;
-        Direction push = pawn_push(us);
-        bool isPush = (to == Square(from + push)) && board.empty(to);
-        bool isDouble = false;
-        Rank from_rank = (us == WHITE) ? RANK_2 : RANK_7;
-        if (rank_of(from) == from_rank && to == Square(from + push + push) &&
-            board.empty(Square(from + push)) && board.empty(to)) {
-            isDouble = true;
-        }
-        bool isCap = ((pawn_attacks_bb(us, from) & square_bb(to)) != 0) &&
-                     ((board.pieces(them) & square_bb(to)) != 0);
-        if (!isPush && !isDouble && !isCap) return false;
-    }
 
     // No legal chess move ever captures the enemy king. Reject explicitly so
     // a stale TT/killer move can never put a kingless position into search.
@@ -502,6 +469,10 @@ bool MoveGen::is_legal(const Board& board, Move m) {
         }
         Bitboard occupied = board.pieces() ^ square_bb(from);
         return !(board.attackers_to(to, occupied) & board.pieces(them));
+    }
+
+    if (m.is_castling()) {
+        return false;
     }
 
     if (board.in_check()) {
@@ -642,12 +613,18 @@ bool MoveGen::is_pseudo_legal(const Board& board, Move m) {
         if (board.in_check()) return false;
 
         if (us == WHITE) {
+            if (from != SQ_E1) return false;
             if (to == SQ_G1) return (board.castling_rights() & WHITE_OO) && !(board.pieces() & (square_bb(SQ_F1) | square_bb(SQ_G1)));
             if (to == SQ_C1) return (board.castling_rights() & WHITE_OOO) && !(board.pieces() & (square_bb(SQ_D1) | square_bb(SQ_C1) | square_bb(SQ_B1)));
         } else {
+            if (from != SQ_E8) return false;
             if (to == SQ_G8) return (board.castling_rights() & BLACK_OO) && !(board.pieces() & (square_bb(SQ_F8) | square_bb(SQ_G8)));
             if (to == SQ_C8) return (board.castling_rights() & BLACK_OOO) && !(board.pieces() & (square_bb(SQ_D8) | square_bb(SQ_C8) | square_bb(SQ_B8)));
         }
+        return false;
+    }
+
+    if (m.is_enpassant()) {
         return false;
     }
 

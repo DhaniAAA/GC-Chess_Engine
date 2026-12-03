@@ -71,27 +71,20 @@ TTEntry* TranspositionTable::probe(Key key, bool& found) {
     }
 
     TTEntry* entry = first_entry(key);
-    U16 key16 = static_cast<U16>(key >> 48);
-    U32 key32 = static_cast<U32>(key >> 16);  // CRITICAL FIX: Extract key32 for verification
 
-    // Depth-preferred probe: scan the whole cluster and return the DEEPEST
-    // matching entry. The old code returned the first match (or the first
-    // empty slot) it found, which could miss deeper matches stored in later
-    // slots (e.g. concurrent LazySMP threads storing the same key twice).
+    // Depth-preferred lockless XOR-verified probe: scan the whole cluster and return
+    // the DEEPEST matching entry whose XOR key matches its 64-bit payload.
     TTEntry* match = nullptr;
     int matchDepth = -1;
     TTEntry* firstEmpty = nullptr;
 
     for (int i = 0; i < TTCluster::ENTRIES_PER_CLUSTER; ++i) {
-        // CRITICAL FIX: Verify BOTH key16 AND key32 to prevent collisions
-        // Old: Only checked key16 (1/65K collision rate)
-        // New: Check key16 + key32 (1/281 trillion collision rate)
-        if (entry[i].key16 == key16 && entry[i].key32 == key32) {
+        if (entry[i].verify_key(key)) {
             if (entry[i].depth8 > matchDepth) {
                 match = &entry[i];
                 matchDepth = entry[i].depth8;
             }
-        } else if (!firstEmpty && entry[i].key16 == 0) {
+        } else if (!firstEmpty && entry[i].key16 == 0 && entry[i].key32 == 0) {
             firstEmpty = &entry[i];
         }
     }
@@ -110,11 +103,10 @@ TTEntry* TranspositionTable::probe(Key key, bool& found) {
     int best_score = -100000;
 
     for (int i = 0; i < TTCluster::ENTRIES_PER_CLUSTER; ++i) {
-        // age_diff: compare in shifted format (both with bound bits masked out)
-        // generation8 has format (gen << 2), entry genBound8 has (gen << 2 | bound)
-        // Mask genBound8 to get just gen bits, then subtract
-        int age_diff = (generation8 - (entry[i].genBound8 & 0xFC)) & 0xFC;
-        int replace_score = age_diff * 256 - entry[i].depth8;
+        // Dragon aging: age_diff * 8 - depth - bound (age is pre-shifted by 2 bits, so age * 2 == age_diff * 8)
+        int age = (generation8 - (entry[i].genBound8 & 0xFC)) & 0xFC;
+        int bound = entry[i].genBound8 & 0x3;
+        int replace_score = age * 2 - entry[i].depth8 - bound;
 
         if (replace_score > best_score) {
             best_score = replace_score;
@@ -124,60 +116,6 @@ TTEntry* TranspositionTable::probe(Key key, bool& found) {
 
     found = false;
     return replace;
-}
-
-void TranspositionTable::get_moves(Key key, Move* moves, int& count) {
-    count = 0;
-    if (!table || clusterCount == 0) return;
-
-    TTEntry* entry = first_entry(key);
-    U16 key16 = static_cast<U16>(key >> 48);
-    U32 key32 = static_cast<U32>(key >> 16);
-
-    // Step 1: Collect all matching entries with their depths
-    struct MoveDepth {
-        Move move;
-        int depth;
-    };
-    MoveDepth candidates[TTCluster::ENTRIES_PER_CLUSTER];
-    int numCandidates = 0;
-
-    for (int i = 0; i < TTCluster::ENTRIES_PER_CLUSTER; ++i) {
-        if (entry[i].key16 == key16 && entry[i].key32 == key32) {
-            Move m = entry[i].move();
-            if (m != MOVE_NONE) {
-                candidates[numCandidates++] = { m, entry[i].depth() };
-            }
-        }
-    }
-
-    // Step 2: Sort by depth descending, highest depth first.
-    // At most 4 candidates, so a small insertion sort beats the old
-    // bubble sort in both moves and comparisons.
-    for (int i = 1; i < numCandidates; ++i) {
-        MoveDepth cur = candidates[i];
-        int j = i - 1;
-        while (j >= 0 && candidates[j].depth < cur.depth) {
-            candidates[j + 1] = candidates[j];
-            --j;
-        }
-        candidates[j + 1] = cur;
-    }
-
-    // Step 3: Add to output with strict deduplication
-    for (int i = 0; i < numCandidates; ++i) {
-        Move m = candidates[i].move;
-        bool duplicate = false;
-        for (int j = 0; j < count; ++j) {
-            if (moves[j].raw() == m.raw()) {
-                duplicate = true;
-                break;
-            }
-        }
-        if (!duplicate && count < TTCluster::ENTRIES_PER_CLUSTER) {
-            moves[count++] = m;
-        }
-    }
 }
 
 int TranspositionTable::hashfull() const {

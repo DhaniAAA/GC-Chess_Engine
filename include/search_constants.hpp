@@ -90,8 +90,11 @@ constexpr int NULL_MOVE_VERIFY_DEPTH = 11;    // Verify deep null-move cutoffs w
 // Aspiration Window Parameters
 // ============================================================================
 
-constexpr int ASPIRATION_INITIAL_DELTA = 32;
+constexpr int ASPIRATION_INITIAL_DELTA = 7;
+constexpr int ASPIRATION_FULL_WINDOW_DELTA = 700;
 constexpr int ASPIRATION_MIN_DEPTH = 6;
+
+constexpr int ONE_PLY = 2;
 
 // ============================================================================
 // IIR (Internal Iterative Reductions) Parameters
@@ -149,23 +152,21 @@ constexpr int SINGULAR_TRIPLE_EXT_MARGIN = 41;
 constexpr int SINGULAR_DEPTH_INCREASE = 10;
 
 // ============================================================================
-// Fractional Extension System
-// Uses 100-point scale: 100 = 1 full ply, 50 = 0.5 ply, etc.
-// Accumulates fractional extensions and converts to full when >= 100
+// Fractional Extension System (converted to half-ply units: 50 = 1 half-ply)
 // ============================================================================
 
-constexpr int FRAC_EXT_SCALE = 100;           // 100 points = 1 full ply
+constexpr int FRAC_EXT_SCALE = 50;            // 50 points = 1 half-ply (100 = 1 full ply)
 
-// Fractional extension values (in centiplies, 100 = 1 ply)
-constexpr int FRAC_EXT_CHECK = 100;           // Check extension: 1.0 ply (safe check at high depth)
-constexpr int FRAC_EXT_CHECK_PARTIAL = 50;    // Partial check extension: 0.5 ply
-constexpr int FRAC_EXT_PASSED_PAWN = 100;     // Passed pawn to 7th rank: 1.0 ply
-constexpr int FRAC_EXT_RECAPTURE = 50;        // Recapture: 0.5 ply (1.0 tested: no WAC gain, +31% nodes)
-constexpr int FRAC_EXT_SINGULAR = 100;        // Singular move: 1.0 ply
-constexpr int FRAC_EXT_SINGULAR_DOUBLE = 200; // Double singular: 2.0 ply
-constexpr int FRAC_EXT_PV_MOVE = 50;          // First PV move: 0.5 ply
-constexpr int FRAC_EXT_MATE_THREAT = 100;     // Mate threat detected: 1.0 ply
-constexpr int FRAC_EXT_CAPTURE_IMPORTANT = 50;// Important capture (queen): 0.5 ply
+// Fractional extension values (in centiplies, 100 = 1 full ply = 2 half-plies)
+constexpr int FRAC_EXT_CHECK = 100;           // Check extension: 1.0 ply (2 half-plies)
+constexpr int FRAC_EXT_CHECK_PARTIAL = 50;    // Partial check extension: 0.5 ply (1 half-ply)
+constexpr int FRAC_EXT_PASSED_PAWN = 100;     // Passed pawn to 7th rank: 1.0 ply (2 half-plies)
+constexpr int FRAC_EXT_RECAPTURE = 50;        // Recapture: 0.5 ply (1 half-ply)
+constexpr int FRAC_EXT_SINGULAR = 100;        // Singular move: 1.0 ply (2 half-plies)
+constexpr int FRAC_EXT_SINGULAR_DOUBLE = 200; // Double singular: 2.0 ply (4 half-plies)
+constexpr int FRAC_EXT_PV_MOVE = 50;          // First PV move: 0.5 ply (1 half-ply)
+constexpr int FRAC_EXT_MATE_THREAT = 100;     // Mate threat detected: 1.0 ply (2 half-plies)
+constexpr int FRAC_EXT_CAPTURE_IMPORTANT = 50;// Important capture (queen): 0.5 ply (1 half-ply)
 
 // ============================================================================
 // Multi-Cut Parameters

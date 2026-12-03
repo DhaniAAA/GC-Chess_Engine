@@ -16,13 +16,19 @@ struct EngineOptions {
     int hash = 128;
     int threads = 1;
     int multiPV = 1;
-    bool ponder = true;
+    bool ponder = false;
     std::string bookPath = "";
     std::string syzygyPath = "";
+    int syzygyProbeDepth = 1;
+    bool syzygy50MoveRule = true;
+    int syzygyProbeLimit = 7;
     int moveOverhead = 50;
 
     bool useNNUE = true;
     std::string evalFile = "gc.nnue";
+    int selectivity = 150;
+    int reduction = -35;
+    int nnueScale = 100;
 
     int contempt = 20;
     bool dynamicContempt = true;

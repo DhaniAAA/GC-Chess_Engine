@@ -8,111 +8,96 @@ inline bool is_aligned(Square s1, Square s2, Square s3) {
     return (LineBB[s1][s2] & square_bb(s3)) != 0;
 }
 
-PieceType SEE::min_attacker(const Board& board, Color side, Square sq,
-                            Bitboard occupied, Bitboard& attackers) {
+namespace {
+
+inline Bitboard least_valuable_attacker(const Board& board, Color side, Bitboard attackers, PieceType& outPt) {
     for (PieceType pt = PAWN; pt <= KING; ++pt) {
-        Bitboard bb;
-
-        switch (pt) {
-            case PAWN:
-                bb = pawn_attacks_bb(~side, sq) & board.pieces(side, PAWN);
-                break;
-            case KNIGHT:
-                bb = knight_attacks_bb(sq) & board.pieces(side, KNIGHT);
-                break;
-            case BISHOP:
-                bb = bishop_attacks_bb(sq, occupied) & board.pieces(side, BISHOP);
-                break;
-            case ROOK:
-                bb = rook_attacks_bb(sq, occupied) & board.pieces(side, ROOK);
-                break;
-            case QUEEN:
-                bb = queen_attacks_bb(sq, occupied) & board.pieces(side, QUEEN);
-                break;
-            case KING:
-                bb = king_attacks_bb(sq) & board.pieces(side, KING);
-                break;
-            default:
-                bb = EMPTY_BB;
-                break;
-        }
-
-        bb &= occupied;
-
+        Bitboard bb = attackers & board.pieces(side, pt);
         if (bb) {
-            attackers = bb;
-            return pt;
+            outPt = pt;
+            return bb & (~bb + 1);
         }
     }
-
-    return NO_PIECE_TYPE;
+    outPt = NO_PIECE_TYPE;
+    return EMPTY_BB;
 }
+
+} // namespace
 
 int SEE::evaluate(const Board& board, Move m) {
     PROFILE_SCOPE("SEE::evaluate");
-    Square from = m.from();
-    Square to = m.to();
-
-    PieceType attacker = type_of(board.piece_on(from));
-    PieceType victim = type_of(board.piece_on(to));
-
-    if (m.is_enpassant()) {
-        victim = PAWN;
-    }
-
-    if (victim == NO_PIECE_TYPE && !m.is_enpassant() && !m.is_promotion()) {
+    if (m.is_castling()) {
         return 0;
     }
 
+    const Square from = m.from();
+    const Square to = m.to();
+
+    PieceType nextVictim = type_of(board.piece_on(from));
+    PieceType victim = m.is_enpassant() ? PAWN : type_of(board.piece_on(to));
+
     int gain[32];
     int depth = 0;
-
-    gain[depth] = PieceValue[victim];
+    gain[0] = PieceValue[victim];
 
     if (m.is_promotion()) {
         PieceType promoPt = m.promotion_type();
-        gain[depth] += PieceValue[promoPt] - PieceValue[PAWN];
-        attacker = promoPt;
+        gain[0] += PieceValue[promoPt] - PieceValue[PAWN];
+        nextVictim = promoPt;
     }
 
-    Bitboard occupied = board.pieces();
-    occupied ^= square_bb(from);
-    occupied |= square_bb(to);
-
+    Bitboard occupied = (board.pieces() ^ square_bb(from)) | square_bb(to);
     if (m.is_enpassant()) {
-        Square ep_sq = to - pawn_push(board.side_to_move());
-        occupied ^= square_bb(ep_sq);
+        occupied ^= square_bb(to - pawn_push(board.side_to_move()));
     }
+
+    const Bitboard diagSliders = board.pieces(BISHOP, QUEEN);
+    const Bitboard orthSliders = board.pieces(ROOK, QUEEN);
+    Bitboard attackers = board.attackers_to(to, occupied);
 
     Color side = ~board.side_to_move();
-    Bitboard attackers_bb;
 
-    while (true) {
+    while (depth < 31) {
+        attackers &= occupied;
+        Bitboard sideAttackers = attackers & board.pieces(side);
+        if (!sideAttackers) {
+            break;
+        }
+        if (UNLIKELY(board.pinners(~side) & occupied)) {
+            sideAttackers &= (~board.blockers_for_king(side) | LineBB[board.king_square(side)][to]);
+            if (!sideAttackers) {
+                break;
+            }
+        }
+
         ++depth;
-        gain[depth] = PieceValue[attacker] - gain[depth - 1];
+        gain[depth] = PieceValue[nextVictim] - gain[depth - 1];
 
-        // Jangan prune dengan "max(-gain[d-1], gain[d]) < 0": prune itu
-        // keliru ketika pihak berikutnya masih punya recapture yang
-        // MENGURANGI kerugian (mis. Bxe5 fxe5 dxe5: -130, bukan -230).
-        // Batasi hanya oleh kapasitas gain[].
-        if (depth >= 31) {
+        PieceType pt = NO_PIECE_TYPE;
+        Bitboard attackerBB = least_valuable_attacker(board, side, sideAttackers, pt);
+        if (pt == KING) {
+            if (attackers & board.pieces(~side)) {
+                --depth;
+            }
             break;
         }
 
-        attacker = min_attacker(board, side, to, occupied, attackers_bb);
+        nextVictim = pt;
+        occupied ^= attackerBB;
 
-        if (attacker == NO_PIECE_TYPE) {
-            break;
+        if (pt == PAWN || pt == BISHOP || pt == QUEEN) {
+            attackers |= bishop_attacks_bb(to, occupied) & diagSliders;
         }
-
-        Square attacker_sq = lsb(attackers_bb);
-        occupied ^= square_bb(attacker_sq);
+        if (pt == ROOK || pt == QUEEN) {
+            attackers |= rook_attacks_bb(to, occupied) & orthSliders;
+        }
 
         side = ~side;
     }
 
-    while (--depth) {
+    while (depth > 0) {
         gain[depth - 1] = -std::max(-gain[depth - 1], gain[depth]);
+        --depth;
     }
 
     return gain[0];
@@ -120,39 +105,91 @@ int SEE::evaluate(const Board& board, Move m) {
 
 bool SEE::see_ge(const Board& board, Move m, int threshold) {
     if (m.is_castling()) {
-        return threshold <= 0;
+        return 0 >= threshold;
     }
 
-    Square from = m.from();
-    Square to = m.to();
+    const Square from = m.from();
+    const Square to = m.to();
 
-    PieceType attacker = type_of(board.piece_on(from));
-    PieceType victim = type_of(board.piece_on(to));
-
-    if (m.is_enpassant()) {
-        victim = PAWN;
-    }
+    PieceType nextVictim = type_of(board.piece_on(from));
+    PieceType victim = m.is_enpassant() ? PAWN : type_of(board.piece_on(to));
 
     int swap = PieceValue[victim] - threshold;
-
     if (m.is_promotion()) {
-        swap += PieceValue[m.promotion_type()] - PieceValue[PAWN];
+        PieceType promoPt = m.promotion_type();
+        swap += PieceValue[promoPt] - PieceValue[PAWN];
+        nextVictim = promoPt;
     }
-
     if (swap < 0) {
         return false;
     }
 
-    int attackerValue = m.is_promotion() ? PieceValue[m.promotion_type()] : PieceValue[attacker];
-    swap = attackerValue - swap;
+    swap = PieceValue[nextVictim] - swap;
     if (swap <= 0) {
         return true;
     }
 
-    return evaluate(board, m) >= threshold;
+    Bitboard occupied = (board.pieces() ^ square_bb(from)) | square_bb(to);
+    if (m.is_enpassant()) {
+        occupied ^= square_bb(to - pawn_push(board.side_to_move()));
+    }
+
+    const Bitboard diagSliders = board.pieces(BISHOP, QUEEN);
+    const Bitboard orthSliders = board.pieces(ROOK, QUEEN);
+    Bitboard attackers = board.attackers_to(to, occupied);
+
+    Color stm = board.side_to_move();
+    int res = 1;
+
+    while (true) {
+        stm = ~stm;
+        attackers &= occupied;
+        Bitboard stmAttackers = attackers & board.pieces(stm);
+        if (!stmAttackers) {
+            break;
+        }
+        if (UNLIKELY(board.pinners(~stm) & occupied)) {
+            stmAttackers &= (~board.blockers_for_king(stm) | LineBB[board.king_square(stm)][to]);
+            if (!stmAttackers) {
+                break;
+            }
+        }
+
+        Bitboard bb;
+        if ((bb = stmAttackers & board.pieces(stm, PAWN))) {
+            res ^= 1;
+            if ((swap = PieceValue[PAWN] - swap) < res) break;
+            occupied ^= (bb & (~bb + 1));
+            attackers |= bishop_attacks_bb(to, occupied) & diagSliders;
+        } else if ((bb = stmAttackers & board.pieces(stm, KNIGHT))) {
+            res ^= 1;
+            if ((swap = PieceValue[KNIGHT] - swap) < res) break;
+            occupied ^= (bb & (~bb + 1));
+        } else if ((bb = stmAttackers & board.pieces(stm, BISHOP))) {
+            res ^= 1;
+            if ((swap = PieceValue[BISHOP] - swap) < res) break;
+            occupied ^= (bb & (~bb + 1));
+            attackers |= bishop_attacks_bb(to, occupied) & diagSliders;
+        } else if ((bb = stmAttackers & board.pieces(stm, ROOK))) {
+            res ^= 1;
+            if ((swap = PieceValue[ROOK] - swap) < res) break;
+            occupied ^= (bb & (~bb + 1));
+            attackers |= rook_attacks_bb(to, occupied) & orthSliders;
+        } else if ((bb = stmAttackers & board.pieces(stm, QUEEN))) {
+            res ^= 1;
+            if ((swap = PieceValue[QUEEN] - swap) < res) break;
+            occupied ^= (bb & (~bb + 1));
+            attackers |= (bishop_attacks_bb(to, occupied) & diagSliders)
+                       | (rook_attacks_bb(to, occupied) & orthSliders);
+        } else {
+            return (attackers & ~board.pieces(stm)) ? static_cast<bool>(res) : static_cast<bool>(res ^ 1);
+        }
+    }
+
+    return static_cast<bool>(res);
 }
 
-MovePicker::MovePicker(const Board& b, const Move* tm, int count, int p,
+MovePicker::MovePicker(const Board& b, Move ttm, int p,
                        const KillerTable& kt, const CounterMoveTable& cm,
                        const HistoryTable& ht, Move prevMove,
                        const ContinuationHistoryEntry* contHist1,
@@ -163,14 +200,12 @@ MovePicker::MovePicker(const Board& b, const Move* tm, int count, int p,
     : board(b), history(ht), killers(&kt), counterMoves(&cm),
       contHist1ply(contHist1), contHist2ply(contHist2), contHist3ply(contHist3), contHist4ply(contHist4),
       captureHist(ch),
-      ttMoveCount(count), ttMoveIdx(0), quietCheckCount(0), currentIdx(0), equalCaptureIdx(0), quietCheckIdx(0),
-      badCaptureIdx(0), ply(p), stage(STAGE_TT_MOVE),
+      ttMove(ttm), ttMoveTried(false), quietCheckCount(0), currentIdx(0), sortedQuietEnd(0),
+      equalCaptureIdx(0), quietCheckIdx(0), badCaptureIdx(0), ply(p),
+      stage(b.in_check() ? STAGE_EVASION_TT_MOVE : STAGE_TT_MOVE),
+      tacticalOnly(false), tacticalShallow(false), skipQuiets(false),
       hasMoveInfo(false), givesCheckInfo(false), attacksKingZoneInfo(false),
       hasSeeZero(false), seeZeroInfo(false), lastFlags(0) {
-
-    for (int i = 0; i < 3; ++i) {
-        ttMoves[i] = (i < count) ? tm[i] : MOVE_NONE;
-    }
 
     killer1 = kt.get(p, 0);
     killer2 = kt.get(p, 1);
@@ -183,40 +218,29 @@ MovePicker::MovePicker(const Board& b, const Move* tm, int count, int p,
     }
 }
 
-MovePicker::MovePicker(const Board& b, const Move* tm, int count, const HistoryTable& ht)
+MovePicker::MovePicker(const Board& b, Move ttm, const HistoryTable& ht)
     : board(b), history(ht), killers(nullptr), counterMoves(nullptr),
       contHist1ply(nullptr), contHist2ply(nullptr), contHist3ply(nullptr), contHist4ply(nullptr), captureHist(nullptr),
-      ttMoveCount(count), ttMoveIdx(0), killer1(MOVE_NONE), killer2(MOVE_NONE),
-      counterMove(MOVE_NONE), quietCheckCount(0), currentIdx(0), badCaptureIdx(0), ply(0),
-      stage(STAGE_QS_TT_MOVE),
+      ttMove(ttm), ttMoveTried(false), killer1(MOVE_NONE), killer2(MOVE_NONE),
+      counterMove(MOVE_NONE), quietCheckCount(0), currentIdx(0), sortedQuietEnd(0),
+      equalCaptureIdx(0), quietCheckIdx(0), badCaptureIdx(0), ply(0),
+      stage(b.in_check() ? STAGE_EVASION_TT_MOVE : STAGE_QS_TT_MOVE),
+      tacticalOnly(false), tacticalShallow(false), skipQuiets(false),
       hasMoveInfo(false), givesCheckInfo(false), attacksKingZoneInfo(false),
       hasSeeZero(false), seeZeroInfo(false), lastFlags(0) {
-
-    for (int i = 0; i < 3; ++i) {
-        ttMoves[i] = (i < count) ? tm[i] : MOVE_NONE;
-    }
 }
 
-MovePicker::MovePicker(const Board& b, const Move* tm, int count, const HistoryTable& ht,
+MovePicker::MovePicker(const Board& b, Move ttm, const HistoryTable& ht,
                        const CaptureHistory* ch)
     : board(b), history(ht), killers(nullptr), counterMoves(nullptr),
       contHist1ply(nullptr), contHist2ply(nullptr), contHist3ply(nullptr), contHist4ply(nullptr), captureHist(ch),
-      ttMoveCount(count), ttMoveIdx(0), killer1(MOVE_NONE), killer2(MOVE_NONE),
-      counterMove(MOVE_NONE), quietCheckCount(0), currentIdx(0), badCaptureIdx(0), ply(0),
-      stage(STAGE_QS_TT_MOVE),
+      ttMove(ttm), ttMoveTried(false), killer1(MOVE_NONE), killer2(MOVE_NONE),
+      counterMove(MOVE_NONE), quietCheckCount(0), currentIdx(0), sortedQuietEnd(0),
+      equalCaptureIdx(0), quietCheckIdx(0), badCaptureIdx(0), ply(0),
+      stage(b.in_check() ? STAGE_EVASION_TT_MOVE : STAGE_QS_TT_MOVE),
+      tacticalOnly(false), tacticalShallow(false), skipQuiets(false),
       hasMoveInfo(false), givesCheckInfo(false), attacksKingZoneInfo(false),
       hasSeeZero(false), seeZeroInfo(false), lastFlags(0) {
-
-    for (int i = 0; i < 3; ++i) {
-        ttMoves[i] = (i < count) ? tm[i] : MOVE_NONE;
-    }
-}
-
-bool MovePicker::is_tt_move(Move m) const {
-    for (int i = 0; i < ttMoveCount; ++i) {
-        if (ttMoves[i] == m) return true;
-    }
-    return false;
 }
 
 bool MovePicker::is_quiet_check(Move m) const {
@@ -226,6 +250,58 @@ bool MovePicker::is_quiet_check(Move m) const {
     return false;
 }
 
+void MovePicker::score_single_capture(int idx, Bitboard enemyKingZone) {
+    auto& sm = moves[idx];
+    Move m = sm.move;
+
+    bool givesCheck = MoveGen::gives_check(board, m);
+    flags[idx] = givesCheck ? FLAG_GIVES_CHECK : 0;
+
+    if (m.is_promotion()) {
+        PieceType promo = m.promotion_type();
+        Piece captured = board.piece_on(m.to());
+        int captureBonus = (captured != NO_PIECE) ? PieceValue[type_of(captured)] : 0;
+
+        switch (promo) {
+            case QUEEN:  sm.score = SCORE_QUEEN_PROMO + captureBonus; break;
+            case KNIGHT: sm.score = SCORE_KNIGHT_PROMO + captureBonus; break;
+            case ROOK:   sm.score = SCORE_ROOK_PROMO + captureBonus; break;
+            default:     sm.score = SCORE_BISHOP_PROMO + captureBonus; break;
+        }
+        return;
+    }
+
+    Piece captured = board.piece_on(m.to());
+    Piece attacker = board.piece_on(m.from());
+    PieceType capturedPt = (captured != NO_PIECE) ? type_of(captured) : PAWN;
+    PieceType attackerPt = type_of(attacker);
+
+    int mvvLva = mvv_lva(board, m);
+    int valueDiff = PieceValue[capturedPt] - PieceValue[attackerPt];
+    bool nearKing = (enemyKingZone & square_bb(m.to())) != 0;
+    int chScore = (captureHist && captured != NO_PIECE) ? captureHist->get(attacker, m.to(), capturedPt) : 0;
+
+    if (valueDiff >= 50 || SEE::see_ge(board, m, 1)) {
+        flags[idx] |= FLAG_SEE_GE_ZERO;
+        sm.score = SCORE_WINNING_CAP + mvvLva + (givesCheck ? 8000 : 0) + (nearKing ? 4000 : 0) + chScore / 16;
+    } else if (SEE::see_ge(board, m, 0)) {
+        flags[idx] |= FLAG_SEE_GE_ZERO;
+        int equalBonus = 0;
+        switch (capturedPt) {
+            case QUEEN:  equalBonus = EQUAL_CAP_QUEEN_BONUS;  break;
+            case ROOK:   equalBonus = EQUAL_CAP_ROOK_BONUS;   break;
+            case BISHOP: equalBonus = EQUAL_CAP_BISHOP_BONUS; break;
+            case KNIGHT: equalBonus = EQUAL_CAP_KNIGHT_BONUS; break;
+            default:     equalBonus = EQUAL_CAP_PAWN_BONUS;   break;
+        }
+        sm.score = SCORE_EQUAL_CAP + 50000 + equalBonus + mvvLva + (givesCheck ? 8000 : 0) + (nearKing ? 4000 : 0) + chScore / 16;
+    } else if (givesCheck) {
+        sm.score = SCORE_EQUAL_CAP + std::max(0, mvvLva + chScore / 16);
+    } else {
+        sm.score = SCORE_LOSING_CAP + mvvLva + chScore / 16;
+    }
+}
+
 void MovePicker::score_captures() {
     PROFILE_SCOPE("score_captures");
 
@@ -233,113 +309,77 @@ void MovePicker::score_captures() {
     Color us = board.side_to_move();
     Square enemyKingSq = board.king_square(~us);
     Bitboard enemyKingZone = king_attacks_bb(enemyKingSq) | square_bb(enemyKingSq);
-    Bitboard ourAdvPawns = board.pieces(us, PAWN) & ((us == WHITE) ? (RANK_6_BB | RANK_7_BB) : (RANK_3_BB | RANK_2_BB));
-    Bitboard advPawnBlockSq = (us == WHITE) ? (ourAdvPawns << 8) : (ourAdvPawns >> 8);
-    if (ourAdvPawns) {
-        advPawnBlockSq |= (us == WHITE) ? ((ourAdvPawns & ~FILE_A_BB) << 7) | ((ourAdvPawns & ~FILE_H_BB) << 9)
-                                        : ((ourAdvPawns & ~FILE_H_BB) >> 7) | ((ourAdvPawns & ~FILE_A_BB) >> 9);
-    }
 
     for (int idx = 0; idx < moveCount; ++idx) {
-        auto& sm = moves[idx];
-        Move m = sm.move;
-
         if (idx + 2 < moveCount) {
             PREFETCH_READ(&moves[idx + 2]);
+        }
+        score_single_capture(idx, enemyKingZone);
+    }
+}
+
+void MovePicker::score_evasions() {
+    PROFILE_SCOPE("score_evasions");
+
+    const int moveCount = static_cast<int>(moves.size());
+    Color us = board.side_to_move();
+    Square enemyKingSq = board.king_square(~us);
+    Bitboard enemyKingZone = king_attacks_bb(enemyKingSq) | square_bb(enemyKingSq);
+
+    for (int idx = 0; idx < moveCount; ++idx) {
+        Move m = moves[idx].move;
+        bool isCap = (board.piece_on(m.to()) != NO_PIECE) || m.is_enpassant();
+        if (isCap || m.is_promotion()) {
+            score_single_capture(idx, enemyKingZone);
+            continue;
         }
 
         bool givesCheck = MoveGen::gives_check(board, m);
         flags[idx] = givesCheck ? FLAG_GIVES_CHECK : 0;
 
-        if (m.is_promotion()) {
-            PieceType promo = m.promotion_type();
-            Piece captured = board.piece_on(m.to());
-            int captureBonus = (captured != NO_PIECE) ? PieceValue[type_of(captured)] : 0;
-
-            switch (promo) {
-                case QUEEN:  sm.score = SCORE_QUEEN_PROMO + captureBonus; break;
-                case KNIGHT: sm.score = SCORE_KNIGHT_PROMO + captureBonus; break;
-                case ROOK:   sm.score = SCORE_ROOK_PROMO + captureBonus; break;
-                default:     sm.score = SCORE_BISHOP_PROMO + captureBonus; break;
-            }
-            continue;
-        }
-
-        Piece captured = board.piece_on(m.to());
-        Piece attacker = board.piece_on(m.from());
-        PieceType capturedPt = (captured != NO_PIECE) ? type_of(captured) : PAWN;
-        PieceType attackerPt = type_of(attacker);
-
-        int mvvLva = mvv_lva(board, m);
-        int valueDiff = PieceValue[capturedPt] - PieceValue[attackerPt];
-        bool nearKing = (enemyKingZone & square_bb(m.to())) != 0;
-
-        bool likelyGoodCapture = (valueDiff >= 200);
-
-        if (!likelyGoodCapture && givesCheck) {
-            if (SEE::see_ge(board, m, 0)) {
-                flags[idx] |= FLAG_SEE_GE_ZERO;
-                sm.score = SCORE_WINNING_CAP + 15000 + mvvLva + (nearKing ? 5000 : 0);
-            } else {
-                sm.score = SCORE_EQUAL_CAP + 500000 + mvvLva / 4 + (nearKing ? 2500 : 0);
-            }
-            if (captureHist && captured != NO_PIECE) {
-                sm.score += captureHist->get(attacker, m.to(), capturedPt) / 16;
-            }
-            sm.score = std::max(sm.score, SCORE_EQUAL_CAP);
-            continue;
-        }
-
-        if (likelyGoodCapture) {
-            sm.score = SCORE_WINNING_CAP + mvvLva + (nearKing ? 5000 : 0);
-            flags[idx] |= FLAG_SEE_GE_ZERO;
-            if (captureHist && captured != NO_PIECE) {
-                sm.score += captureHist->get(attacker, m.to(), capturedPt) / 32;
-            }
+        if (m == killer1) {
+            moves[idx].score = SCORE_KILLER_1;
+        } else if (m == killer2) {
+            moves[idx].score = SCORE_KILLER_2;
+        } else if (m == counterMove) {
+            moves[idx].score = SCORE_COUNTER;
         } else {
-            if (SEE::see_ge(board, m, 0)) {
-                flags[idx] |= FLAG_SEE_GE_ZERO;
-                if (std::abs(valueDiff) <= 50 && capturedPt == attackerPt) {
-                    sm.score = SCORE_EQUAL_CAP + mvvLva;
-                    switch (capturedPt) {
-                        case QUEEN:  sm.score += EQUAL_CAP_QUEEN_BONUS;  break;
-                        case ROOK:   sm.score += EQUAL_CAP_ROOK_BONUS;   break;
-                        case BISHOP: sm.score += EQUAL_CAP_BISHOP_BONUS; break;
-                        case KNIGHT: sm.score += EQUAL_CAP_KNIGHT_BONUS; break;
-                        default:     sm.score += EQUAL_CAP_PAWN_BONUS;   break;
-                    }
-                    if (captureHist && captured != NO_PIECE) {
-                        sm.score += captureHist->get(attacker, m.to(), capturedPt) / 16;
-                    }
-                } else {
-                    sm.score = SCORE_WINNING_CAP + mvvLva;
-                    if (captureHist && captured != NO_PIECE) {
-                        sm.score += captureHist->get(attacker, m.to(), capturedPt) / 32;
-                    }
-                }
-                if (nearKing) {
-                    sm.score += 5000;
-                }
-            } else {
-                bool isEnemyAdvPawn = (capturedPt == PAWN && relative_rank(~us, m.to()) >= RANK_6);
-                if (capturedPt >= KNIGHT || nearKing || isEnemyAdvPawn ||
-                    ((attackerPt == KNIGHT || attackerPt == BISHOP) && SEE::see_ge(board, m, -PieceValue[KNIGHT]))) {
-                    sm.score = SCORE_EQUAL_CAP + 500000 + mvvLva / 4 + (nearKing ? 3000 : 0);
-                    if (captureHist && captured != NO_PIECE) {
-                        sm.score += captureHist->get(attacker, m.to(), capturedPt) / 32;
-                    }
-                    sm.score = std::max(sm.score, SCORE_EQUAL_CAP);
-                } else {
-                    sm.score = SCORE_LOSING_CAP + mvvLva / 8 +
-                               ((advPawnBlockSq & square_bb(m.to())) ? 2000 : 0);
-                    if (captureHist && captured != NO_PIECE) {
-                        sm.score += captureHist->get(attacker, m.to(), capturedPt) / 64;
-                    }
-                    badCaptures.add(m, sm.score);
-                }
-            }
+            Piece movedPc = board.piece_on(m.from());
+            PieceType pt = type_of(movedPc);
+            Square to = m.to();
+            int histScore = history.get(us, m);
+            int cont1 = contHist1ply ? contHist1ply->get(pt, to) : 0;
+            int cont2 = contHist2ply ? contHist2ply->get(pt, to) : 0;
+            int cont3 = contHist3ply ? contHist3ply->get(pt, to) : 0;
+            int cont4 = contHist4ply ? contHist4ply->get(pt, to) : 0;
+            moves[idx].score = 2 * histScore + cont1 + cont2 + cont3 + cont4 + (givesCheck ? 12000 : 0);
         }
     }
+}
+
+int MovePicker::insertion_sort_above(int minScore) {
+    int sortedEnd = 0;
+    const int n = static_cast<int>(moves.size());
+    for (int i = 0; i < n; ++i) {
+        if (moves[i].score >= minScore) {
+            auto mEntry = moves[i];
+            uint8_t fEntry = flags[i];
+            if (i != sortedEnd) {
+                moves[i] = moves[sortedEnd];
+                flags[i] = flags[sortedEnd];
+            }
+            int j = sortedEnd;
+            while (j > 0 && moves[j - 1].score < mEntry.score) {
+                moves[j] = moves[j - 1];
+                flags[j] = flags[j - 1];
+                --j;
+            }
+            moves[j] = mEntry;
+            flags[j] = fEntry;
+            ++sortedEnd;
+        }
+    }
+    return sortedEnd;
 }
 
 void MovePicker::score_quiets() {
@@ -608,13 +648,13 @@ Move MovePicker::next_move() {
 
     switch (stage) {
         case STAGE_TT_MOVE:
-            while (ttMoveIdx < ttMoveCount) {
-                m = ttMoves[ttMoveIdx++];
-                if (m && MoveGen::is_pseudo_legal(board, m)) {
-                    return m;
+            ++stage;
+            if (!ttMoveTried && ttMove) {
+                ttMoveTried = true;
+                if (MoveGen::is_pseudo_legal(board, ttMove)) {
+                    return ttMove;
                 }
             }
-            ++stage;
             [[fallthrough]];
 
         case STAGE_GENERATE_CAPTURES:
@@ -630,12 +670,20 @@ Move MovePicker::next_move() {
                 if (is_tt_move(m)) continue;
 
                 if (moves[currentIdx - 1].score < SCORE_EQUAL_CAP) {
-                    currentIdx--;
+                    badCaptures.add(m, moves[currentIdx - 1].score - SCORE_LOSING_CAP);
+                    for (size_t k = currentIdx; k < moves.size(); ++k) {
+                        if (!is_tt_move(moves[k].move)) {
+                            badCaptures.add(moves[k].move, moves[k].score - SCORE_LOSING_CAP);
+                        }
+                    }
+                    currentIdx = moves.size();
                     break;
                 }
+
+                uint8_t f = flags[currentIdx - 1];
                 hasMoveInfo = true;
-                lastFlags = flags[currentIdx - 1];
-                givesCheckInfo = (flags[currentIdx - 1] & FLAG_GIVES_CHECK) != 0;
+                lastFlags = f;
+                givesCheckInfo = (f & FLAG_GIVES_CHECK) != 0;
                 attacksKingZoneInfo = false;
                 return m;
             }
@@ -653,7 +701,7 @@ Move MovePicker::next_move() {
 
         case STAGE_KILLER_2:
             ++stage;
-            if (killer2 && !is_tt_move(killer2) &&
+            if (!tacticalShallow && killer2 && !is_tt_move(killer2) &&
                 MoveGen::is_pseudo_legal(board, killer2) &&
                 board.empty(killer2.to())) {
                 return killer2;
@@ -672,17 +720,28 @@ Move MovePicker::next_move() {
 
         case STAGE_GENERATE_QUIETS:
             moves.clear();
-            MoveGen::generate_quiets(board, moves);
-            score_quiets();
+            if (tacticalOnly) {
+                MoveGen::generate_checking_moves(board, moves);
+                Color stm = board.side_to_move();
+                for (int i = 0; i < moves.size(); ++i) {
+                    moves[i].score = history.get(stm, moves[i].move);
+                    flags[i] = FLAG_GIVES_CHECK;
+                }
+                sortedQuietEnd = insertion_sort_above(SCORE_LOSING_CAP * 2);
+            } else {
+                MoveGen::generate_quiets(board, moves);
+                score_quiets();
+                sortedQuietEnd = insertion_sort_above(1);
+            }
             currentIdx = 0;
             badCaptureIdx = 0;
             ++stage;
             [[fallthrough]];
 
         case STAGE_QUIETS:
-            while (currentIdx < moves.size()) {
-                m = pick_best();
-                if (is_tt_move(m) || m == killer1 || m == killer2 || m == counterMove) {
+            while (!skipQuiets && currentIdx < moves.size()) {
+                m = (currentIdx < sortedQuietEnd) ? moves[currentIdx++].move : pick_best();
+                if (is_tt_move(m) || m == killer1 || (!tacticalShallow && m == killer2) || m == counterMove) {
                     continue;
                 }
 
@@ -713,19 +772,76 @@ Move MovePicker::next_move() {
         case STAGE_DONE:
             return MOVE_NONE;
 
-        case STAGE_QS_TT_MOVE:
-            while (ttMoveIdx < ttMoveCount) {
-                m = ttMoves[ttMoveIdx++];
-                if (m && MoveGen::is_pseudo_legal(board, m)) {
-                    return m;
+        case STAGE_EVASION_TT_MOVE:
+            ++stage;
+            if (!ttMoveTried && ttMove) {
+                ttMoveTried = true;
+                if (MoveGen::is_pseudo_legal(board, ttMove)) {
+                    return ttMove;
                 }
             }
+            [[fallthrough]];
+
+        case STAGE_GENERATE_EVASIONS:
+            moves.clear();
+            MoveGen::generate_evasions(board, moves);
+            score_evasions();
+            sortedQuietEnd = insertion_sort_above(SCORE_LOSING_CAP / 2);
+            currentIdx = 0;
             ++stage;
+            [[fallthrough]];
+
+        case STAGE_EVASIONS:
+            while (currentIdx < sortedQuietEnd) {
+                m = moves[currentIdx++].move;
+                if (is_tt_move(m)) continue;
+
+                uint8_t f = flags[currentIdx - 1];
+                hasMoveInfo = true;
+                lastFlags = f;
+                givesCheckInfo = (f & FLAG_GIVES_CHECK) != 0;
+                attacksKingZoneInfo = false;
+                hasSeeZero = true;
+                seeZeroInfo = (f & FLAG_SEE_GE_ZERO) != 0;
+                return m;
+            }
+            ++stage;
+            [[fallthrough]];
+
+        case STAGE_EVASION_BAD_CAPTURES:
+            while (currentIdx < moves.size()) {
+                m = pick_best();
+                if (is_tt_move(m)) continue;
+
+                uint8_t f = flags[currentIdx - 1];
+                hasMoveInfo = true;
+                lastFlags = f;
+                givesCheckInfo = (f & FLAG_GIVES_CHECK) != 0;
+                attacksKingZoneInfo = false;
+                hasSeeZero = true;
+                seeZeroInfo = (f & FLAG_SEE_GE_ZERO) != 0;
+                return m;
+            }
+            ++stage;
+            [[fallthrough]];
+
+        case STAGE_EVASION_DONE:
+            return MOVE_NONE;
+
+        case STAGE_QS_TT_MOVE:
+            ++stage;
+            if (!ttMoveTried && ttMove) {
+                ttMoveTried = true;
+                if (MoveGen::is_pseudo_legal(board, ttMove)) {
+                    return ttMove;
+                }
+            }
             [[fallthrough]];
 
         case STAGE_QS_GENERATE_CAPTURES:
             MoveGen::generate_captures(board, moves);
             score_captures();
+            currentIdx = 0;
             ++stage;
             [[fallthrough]];
 
@@ -735,12 +851,13 @@ Move MovePicker::next_move() {
                 if (is_tt_move(m)) continue;
                 if (moves[currentIdx - 1].score < SCORE_EQUAL_CAP) break;
 
+                uint8_t f = flags[currentIdx - 1];
                 hasMoveInfo = true;
-                lastFlags = flags[currentIdx - 1];
-                givesCheckInfo = (flags[currentIdx - 1] & FLAG_GIVES_CHECK) != 0;
+                lastFlags = f;
+                givesCheckInfo = (f & FLAG_GIVES_CHECK) != 0;
                 attacksKingZoneInfo = false;
                 hasSeeZero = true;
-                seeZeroInfo = (flags[currentIdx - 1] & FLAG_SEE_GE_ZERO) != 0;
+                seeZeroInfo = (f & FLAG_SEE_GE_ZERO) != 0;
                 return m;
             }
             ++stage;

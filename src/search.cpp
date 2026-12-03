@@ -22,19 +22,69 @@ inline bool is_aligned(Square s1, Square s2, Square s3) {
 Search Searcher;
 
 int LMRTable[64][64];
+int LMRHalfTable[2][64][64];
+int LMRHalfTableNonPV[2][128][64];
+int LMRHalfTablePV[2][128][64];
+int SelectivityTable[2][24];
+
+void init_selectivity_table() {
+    double sel = static_cast<double>(std::clamp(UCI::options.selectivity, 10, 250));
+    int threads = std::max(1, UCI::options.threads);
+    // Dragon 0x140046bd0: Selectivity_eff = Selectivity + (5 / ln(2)) * ln(Threads)
+    double selEff = sel + 7.213475204444817 * std::log(static_cast<double>(threads));
+    double scale = 150.0 / selEff;
+
+    // Dragon base LMP lookup table at Selectivity = 150 for half-ply depths 0..23
+    static constexpr int BaseNotImp[24] = {
+        1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 9, 10, 12, 14, 16, 18, 21, 23, 26, 29, 33, 36, 40, 44
+    };
+    static constexpr int BaseImp[24] = {
+        2, 2, 3, 4, 5, 6, 8, 10, 12, 14, 17, 20, 24, 28, 33, 38, 43, 49, 56, 64, 72, 80, 89, 98
+    };
+
+    for (int d = 0; d < 24; ++d) {
+        SelectivityTable[0][d] = std::max(1, static_cast<int>(std::round(BaseNotImp[d] * scale)));
+        SelectivityTable[1][d] = std::max(2, static_cast<int>(std::round(BaseImp[d] * scale)));
+    }
+}
 
 void init_lmr_table() {
-    for (int depth = 0; depth < 64; ++depth) {
+    int redOpt = std::clamp(UCI::options.reduction, -100, 100);
+    // Dragon 0x140039a00: D_NonPV = 1 / (165 - Reduction), D_PV = 1 / (140 - Reduction)
+    double dNonPV = 1.0 / std::max(25.0, 165.0 - static_cast<double>(redOpt));
+    double dPV    = 1.0 / std::max(25.0, 140.0 - static_cast<double>(redOpt));
+
+    for (int hd = 0; hd < 128; ++hd) {
         for (int move = 0; move < 64; ++move) {
-            if (depth < 3 || move == 0) {
-                LMRTable[depth][move] = 0;
+            if (hd < 3 || move <= 1) {
+                LMRHalfTableNonPV[0][hd][move] = 0;
+                LMRHalfTableNonPV[1][hd][move] = 0;
+                LMRHalfTablePV[0][hd][move]    = 0;
+                LMRHalfTablePV[1][hd][move]    = 0;
                 continue;
             }
+            double dLog = std::log(0.5 * static_cast<double>(hd)) * std::log(static_cast<double>(move));
+            // Half-ply LMR tables (in 0.5-ply units), matching Dragon's 2x half-ply scale
+            double baseNonPV = 1.5 + 2.0 * dLog * 100.0 * dNonPV;
+            double basePV    = 1.5 + 2.0 * dLog * 100.0 * dPV;
+            double impRelief = (hd > 30) ? std::max(0.7, 2.0 - 0.1 * (hd - 30)) : 2.0;
 
-            double reduction = SearchParams::LMR_BASE + (std::log(depth) * std::log(move)) / SearchParams::LMR_DIVISOR;
-            LMRTable[depth][move] = static_cast<int>(reduction);
+            LMRHalfTableNonPV[0][hd][move] = std::max(0, static_cast<int>(baseNonPV));
+            LMRHalfTableNonPV[1][hd][move] = std::max(0, static_cast<int>(baseNonPV - impRelief + 0.5));
+            LMRHalfTablePV[0][hd][move]    = std::max(0, static_cast<int>(basePV));
+            LMRHalfTablePV[1][hd][move]    = std::max(0, static_cast<int>(basePV - impRelief + 0.5));
         }
     }
+
+    for (int depth = 0; depth < 64; ++depth) {
+        int hd = std::min(127, depth * 2);
+        for (int move = 0; move < 64; ++move) {
+            LMRHalfTable[0][depth][move] = LMRHalfTableNonPV[0][hd][move];
+            LMRHalfTable[1][depth][move] = LMRHalfTableNonPV[1][hd][move];
+            LMRTable[depth][move] = (LMRHalfTable[1][depth][move] + 1) / 2;
+        }
+    }
+    init_selectivity_table();
 }
 
 using namespace SearchParams;
@@ -92,12 +142,14 @@ Search::Search() : stopped(false), isPondering(false), rootBestMove(MOVE_NONE),
         stack[i].nullMovePruned = false;
         stack[i].inLMR = false;
         stack[i].reduction = 0;
+        stack[i].statScore = 0;
         stack[i].contHistory = nullptr;
     }
 }
 
 void Search::clear_history() {
     Eval::pawnTable.clear();
+    Eval::materialTable.clear();
     killers.clear();
     mateKillers.clear();
     counterMoves.clear();
@@ -128,8 +180,11 @@ void Search::start(Board& board, const SearchLimits& lim) {
         stack[i].nullMovePruned = false;
         stack[i].inLMR = false;
         stack[i].reduction = 0;
+        stack[i].statScore = 0;
         stack[i].contHistory = nullptr;
     }
+
+    init_selectivity_table();
 
     if (threadId == 0 && !standalone) {
         TT.new_search();
@@ -152,22 +207,8 @@ void Search::start(Board& board, const SearchLimits& lim) {
         }
     }
 
-    if (threadId == 0 && Tablebase::TB.is_initialized() && Tablebase::TB.can_probe(board)) {
-        Move tbMove = Tablebase::TB.probe_root(board);
-        if (tbMove != MOVE_NONE) {
-            rootBestMove = tbMove;
-            completedDepth = 100;
-            Tablebase::WDLScore wdl = Tablebase::TB.probe_wdl(board);
-            if (!silentMode) {
-                std::cout << "info string Tablebase hit: " << move_to_string(tbMove) << std::endl;
-                int score = Tablebase::Tablebases::wdl_to_score(wdl, 0);
-                std::cout << "info depth 100 score cp " << score << " nodes 0 time 0 pv "
-                          << move_to_string(tbMove) << std::endl;
-            }
-            return;
-        }
-    }
-
+    rootInTB = false;
+    rootTbScore = 0;
     iterative_deepening(board);
 
     isPondering = false;
@@ -300,6 +341,36 @@ void Search::iterative_deepening(Board& board) {
         rootMoves.push_back(RootMove(legalMoves[i].move));
     }
 
+    rootInTB = false;
+    rootTbScore = 0;
+    if (UCI::options.multiPV == 1 && limits.searchmoves.empty() &&
+        Tablebase::TB.is_initialized() &&
+        Tablebase::TB.can_probe(board, UCI::options.syzygyProbeLimit)) {
+        std::vector<Move> tbFiltered;
+        int tbRootScore = 0;
+        if (Tablebase::TB.probe_root_moves(board, tbFiltered, tbRootScore, UCI::options.syzygy50MoveRule) &&
+            !tbFiltered.empty()) {
+            rootInTB = true;
+            rootTbScore = tbRootScore;
+            ++searchStats.tbHits;
+            rootMoves.erase(
+                std::remove_if(rootMoves.begin(), rootMoves.end(),
+                    [&](const RootMove& rm) {
+                        return std::find(tbFiltered.begin(), tbFiltered.end(), rm.move) == tbFiltered.end();
+                    }),
+                rootMoves.end());
+            if (rootMoves.empty()) {
+                rootInTB = false;
+                for (int i = 0; i < legalMoves.size(); ++i) {
+                    rootMoves.push_back(RootMove(legalMoves[i].move));
+                }
+            } else if (!silentMode) {
+                std::cout << "info string Syzygy root hit (" << rootMoves.size()
+                          << " optimal moves, tbScore " << tbRootScore << ")" << std::endl;
+            }
+        }
+    }
+
     {
         Color us = board.side_to_move();
         Color them = ~us;
@@ -419,7 +490,7 @@ void Search::iterative_deepening(Board& board) {
         pvIdx = 0;
         rootDepth = 1;
 
-        int score = search(board, -VALUE_INFINITE, VALUE_INFINITE, 1, false);
+        int score = search(board, -VALUE_INFINITE, VALUE_INFINITE, ONE_PLY, false);
 
         if (!stopped) {
             rootMoves[0].score = score;
@@ -461,8 +532,10 @@ void Search::iterative_deepening(Board& board) {
 
     int startDepth = (threadId == 0 || standalone) ? 1 : (1 + (threadId % 3));
     for (rootDepth = startDepth; rootDepth <= maxDepth && !stopped; ++rootDepth) {
-        if (!standalone && threadId > 0 && rootDepth > 4 && ((rootDepth + threadId) % 4 == 0)) {
-            continue;
+        if (!standalone && threadId > 0 && rootDepth > 3) {
+            if (threadId == 1 && ((rootDepth & 1) == 0)) continue;
+            if (threadId == 2 && ((rootDepth & 1) == 1)) continue;
+            if (threadId >= 3 && ((rootDepth + threadId) % 3 == 0)) continue;
         }
         for (auto& rm : rootMoves) {
             if (rm.score != -VALUE_INFINITE) {
@@ -474,11 +547,6 @@ void Search::iterative_deepening(Board& board) {
 
         std::vector<RootMove> rootMovesBackup = rootMoves;
 
-        for (auto& rm : rootMoves) {
-            rm.score = -VALUE_INFINITE;
-            rm.pv.clear();
-        }
-
         // Selective search: allocate depth budget per root move based on
         // score/node ratio from the previous iteration. Always active.
         compute_selective_budget(rootDepth);
@@ -486,14 +554,15 @@ void Search::iterative_deepening(Board& board) {
         for (pvIdx = 0; pvIdx < multiPV && !stopped; ++pvIdx) {
             Move analyzedMove = rootMoves[pvIdx].move;
             PVLine previousPVLine = rootMoves[pvIdx].pv;
-            int previousIterScore = rootMoves[pvIdx].score;
+            int previousIterScore = rootMoves[pvIdx].previousScore;
 
             int alpha = -VALUE_INFINITE;
             int beta = VALUE_INFINITE;
-            int delta = ASPIRATION_INITIAL_DELTA;
+            // Dragon 0x140046cf0: Lazy SMP helper thread aspiration window jitter
+            int delta = ASPIRATION_INITIAL_DELTA + ((threadId > 0 && !standalone) ? ((threadId % 5) + 1) : 0);
             int score = rootMoves[pvIdx].previousScore;
             int failCount = 0;
-            int searchDepth = rootDepth;
+            int searchHalfDepth = rootDepth * ONE_PLY;
 
             // Selective search: skip or reduce depth for clearly worse root moves.
             // pvIdx==0 (current best) is always searched fully.
@@ -507,14 +576,14 @@ void Search::iterative_deepening(Board& board) {
                         continue;
                     }
                     // Tier 3 — Soft skip: depth=1 to keep TT/history warm.
-                    score = search(board, -VALUE_INFINITE, VALUE_INFINITE, 1, false);
+                    score = search(board, -VALUE_INFINITE, VALUE_INFINITE, ONE_PLY, false);
                     if (!stopped) {
                         rootMoves[pvIdx].score = score;
                     }
                     continue;
                 }
                 if (selRM.selectiveDepth > 0) {
-                    searchDepth = std::max(1, rootDepth - selRM.selectiveDepth);
+                    searchHalfDepth = std::max(ONE_PLY, (rootDepth - selRM.selectiveDepth) * ONE_PLY);
                 }
             }
 
@@ -531,6 +600,10 @@ void Search::iterative_deepening(Board& board) {
                 alpha = std::min(alpha, prevScore - delta);
             }
 
+            for (size_t i = pvIdx; i < rootMoves.size(); ++i) {
+                rootMoves[i].score = -VALUE_INFINITE;
+            }
+
             while (true) {
                 if (failCount > 0 && !limits.infinite && limits.movetime == 0) {
                     auto now = std::chrono::steady_clock::now();
@@ -540,11 +613,11 @@ void Search::iterative_deepening(Board& board) {
                     if (elapsed > maximumTime * 9 / 10) {
                         alpha = -VALUE_INFINITE;
                         beta = VALUE_INFINITE;
-                        searchDepth = rootDepth;
+                        searchHalfDepth = rootDepth * ONE_PLY;
                     }
                 }
 
-                score = search(board, alpha, beta, searchDepth, false);
+                score = search(board, alpha, beta, searchHalfDepth, false);
 
                 if (stopped) break;
 
@@ -559,30 +632,30 @@ void Search::iterative_deepening(Board& board) {
                     }
                     delta += delta;
 
-                    if (delta > 500 || std::abs(score) >= VALUE_MATE_IN_MAX_PLY) {
+                    if (delta > ASPIRATION_FULL_WINDOW_DELTA || std::abs(score) >= VALUE_MATE_IN_MAX_PLY) {
                         alpha = -VALUE_INFINITE;
                         beta = VALUE_INFINITE;
                     } else {
                         alpha = std::max(score - delta, -VALUE_INFINITE);
                     }
 
-                    searchDepth = rootDepth;
+                    searchHalfDepth = rootDepth * ONE_PLY;
 
                 } else if (score >= beta) {
                     failCount++;
                     delta += delta;
 
-                    if (delta > 500 || std::abs(score) >= VALUE_MATE_IN_MAX_PLY) {
+                    if (delta > ASPIRATION_FULL_WINDOW_DELTA || std::abs(score) >= VALUE_MATE_IN_MAX_PLY) {
                         beta = VALUE_INFINITE;
                         alpha = -VALUE_INFINITE;
                     } else {
                         beta = std::min(score + delta, VALUE_INFINITE);
                     }
 
-                    if (rootDepth >= 11 && searchDepth > 1 && std::abs(score) < VALUE_MATE_IN_MAX_PLY) {
-                        searchDepth = std::max(1, searchDepth - 1);
+                    if (rootDepth >= 11 && searchHalfDepth > ONE_PLY && std::abs(score) < VALUE_MATE_IN_MAX_PLY) {
+                        searchHalfDepth = std::max(ONE_PLY, searchHalfDepth - 1);
                     } else {
-                        searchDepth = rootDepth;
+                        searchHalfDepth = rootDepth * ONE_PLY;
                     }
 
                 } else {
@@ -590,15 +663,26 @@ void Search::iterative_deepening(Board& board) {
                 }
             }
 
-            if (!stopped && failCount > 0 && !silentMode) {
-                std::cout << "info string depth " << rootDepth
-                          << " aspiration fails " << failCount << std::endl;
-            }
+        if (!stopped && failCount > 0 && !silentMode) {
+            std::cout << "info string depth " << rootDepth
+                      << " aspiration fails " << failCount << std::endl;
+        }
 
-            if (stopped) {
-                rootMoves = rootMovesBackup;
-                break;
+        if (stopped) {
+            for (auto& rm : rootMovesBackup) {
+                for (const auto& cur : rootMoves) {
+                    if (cur.move == rm.move && cur.score > -VALUE_INFINITE &&
+                        cur.pv.length > 0 && cur.pv.moves[0] == cur.move &&
+                        MoveGen::is_legal(rootBoard, cur.move)) {
+                        rm = cur;
+                        break;
+                    }
+                }
             }
+            rootMoves = rootMovesBackup;
+            std::stable_sort(rootMoves.begin(), rootMoves.end());
+            break;
+        }
 
             std::stable_sort(rootMoves.begin() + pvIdx, rootMoves.end());
 
@@ -883,6 +967,13 @@ void Search::iterative_deepening(Board& board) {
                                 break;
                             }
 
+                            if (rootDepth >= 8 && !recentBigChange && !failingLow &&
+                                bestMoveStability >= 4 && pvStability >= 3 && scoreStable &&
+                                rootMoves.size() >= 2 && (score - rootMoves[1].previousScore) >= 150 &&
+                                elapsed > optimumTime * 0.30) {
+                                break;
+                            }
+
                             if (rootDepth >= 6 && !recentBigChange) {
                                 if (bestMoveStability >= 5 && pvStability >= 3 && scoreStable &&
                                     elapsed > effectiveOptimum * 0.6) {
@@ -946,8 +1037,15 @@ void Search::iterative_deepening(Board& board) {
 }
 
 int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
+    return (beta - alpha > 1)
+        ? search_impl<true>(board, alpha, beta, depth, cutNode)
+        : search_impl<false>(board, alpha, beta, depth, cutNode);
+}
+
+template <bool PvNode>
+int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNode) {
     PROFILE_FUNCTION();
-    const bool pvNode = (beta - alpha) > 1;
+    constexpr bool pvNode = PvNode;
     const int origAlpha = alpha;
 
     int ply = board.game_ply() - rootPly;
@@ -978,8 +1076,10 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
     Move previousMove = ply >= 0 ? stack[ply + 1].currentMove : MOVE_NONE;
 
     if (depth <= 0) {
-        return qsearch(board, alpha, beta, 0);
+        return qsearch_impl<PvNode>(board, alpha, beta, 0);
     }
+
+    const int plyDepth = std::max(1, (depth + 1) / ONE_PLY);
 
     ++searchStats.nodes;
 
@@ -999,29 +1099,22 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
     bool ttHit = false;
     TTEntry* tte = TT.probe(board.key(), ttHit);
 
-    Move ttMoves[3];
-    int ttMoveCount = 0;
-    if (ttHit) {
-        TT.get_moves(board.key(), ttMoves, ttMoveCount);
-    }
-
-    Move ttMove = (ttMoveCount > 0) ? ttMoves[0] : MOVE_NONE;
+    Move ttMove = (ttHit && tte) ? tte->move() : MOVE_NONE;
 
     if (ttMove != MOVE_NONE && (!MoveGen::is_pseudo_legal(board, ttMove) || !MoveGen::is_legal(board, ttMove))) {
         ttMove = MOVE_NONE;
         ttHit = false;
-        if (ttMoveCount > 0) ttMoves[0] = MOVE_NONE;
     }
     int ttScore = ttHit ? score_from_tt(tte->score(), ply) : VALUE_NONE;
     int ttDepth = ttHit ? tte->depth() : 0;
     Bound ttBound = ttHit ? tte->bound() : BOUND_NONE;
 
-    if (ttHit && ttMove == MOVE_NONE && std::abs(ttScore) >= VALUE_MATE_IN_MAX_PLY) {
+    if (ttHit && ttMove == MOVE_NONE && ttScore != VALUE_NONE && std::abs(ttScore) >= VALUE_MATE_IN_MAX_PLY) {
         ttHit = false;
         ttScore = VALUE_NONE;
     }
 
-    bool ttMateScore = std::abs(ttScore) >= VALUE_MATE_IN_MAX_PLY;
+    bool ttMateScore = (ttScore != VALUE_NONE && std::abs(ttScore) >= VALUE_MATE_IN_MAX_PLY);
     bool allowTTCutoff = !pvNode && ttHit && ttDepth >= depth && ss->excludedMove == MOVE_NONE;
 
     if (allowTTCutoff && ttMateScore) {
@@ -1029,19 +1122,43 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
             allowTTCutoff = false;
         } else {
             int mateDistance = std::abs(VALUE_MATE - std::abs(ttScore));
-            if (ttDepth < mateDistance * 2) {
+            if (ttDepth < mateDistance * 2 * ONE_PLY) {
                 allowTTCutoff = false;
             }
-            if (mateDistance < 1 || (ply > 0 && mateDistance > ply + depth)) {
+            if (mateDistance < 1 || (ply > 0 && mateDistance > ply + plyDepth)) {
                 allowTTCutoff = false;
             }
         }
     }
 
+    const ContinuationHistoryEntry* contHist1ply = (ply >= 1 && ply + 1 < MAX_PLY + 4 && stack[ply + 1].contHistory) ?
+                                                    stack[ply + 1].contHistory : nullptr;
+    const ContinuationHistoryEntry* contHist2ply = (ply >= 2 && ply < MAX_PLY + 4 && stack[ply].contHistory) ?
+                                                    stack[ply].contHistory : nullptr;
+    const ContinuationHistoryEntry* contHist3ply = (ply >= 3 && ply - 1 >= 0 && stack[ply - 1].contHistory) ?
+                                                    stack[ply - 1].contHistory : nullptr;
+    const ContinuationHistoryEntry* contHist4ply = (ply >= 4 && ply - 2 >= 0 && stack[ply - 2].contHistory) ?
+                                                    stack[ply - 2].contHistory : nullptr;
+
     if (allowTTCutoff) {
         if ((ttBound == BOUND_EXACT) ||
             (ttBound == BOUND_LOWER && ttScore >= beta) ||
             (ttBound == BOUND_UPPER && ttScore <= alpha)) {
+            if (ttBound == BOUND_LOWER && ttScore >= beta && ttMove != MOVE_NONE &&
+                board.empty(ttMove.to()) && !ttMove.is_enpassant() && !ttMove.is_promotion() && depth <= 30) {
+                int ttBonus = std::min(120 * plyDepth, 800);
+                history.update_with_bonus(board.side_to_move(), ttMove, ttBonus);
+                PieceType ttPt = type_of(board.piece_on(ttMove.from()));
+                if (contHist1ply) const_cast<ContinuationHistoryEntry*>(contHist1ply)->update(ttPt, ttMove.to(), ttBonus);
+                if (contHist2ply) const_cast<ContinuationHistoryEntry*>(contHist2ply)->update(ttPt, ttMove.to(), ttBonus / 2);
+                if (contHist4ply) const_cast<ContinuationHistoryEntry*>(contHist4ply)->update(ttPt, ttMove.to(), ttBonus / 4);
+                if (ply < MAX_PLY) {
+                    killers.store(ply, ttMove);
+                }
+                if (previousMove) {
+                    counterMoves.store(board.piece_on(previousMove.to()), previousMove.to(), ttMove);
+                }
+            }
             if (ttMove != MOVE_NONE && ply < MAX_PLY) {
                 pvLines[ply].length = 1;
                 pvLines[ply].moves[0] = ttMove;
@@ -1050,8 +1167,42 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         }
     }
 
+    int tbMinValue = -VALUE_INFINITE;
+    int tbMaxValue = VALUE_INFINITE;
+    const int tbMaxPieces = std::min(UCI::options.syzygyProbeLimit, Tablebase::TB.max_pieces());
+    if (!rootInTB && ply > 0 && ss->excludedMove == MOVE_NONE &&
+        Tablebase::TB.is_initialized() && tbMaxPieces > 0 &&
+        board.castling_rights() == NO_CASTLING && board.halfmove_clock() == 0) {
+        int pieceCount = popcount(board.pieces());
+        if (pieceCount <= tbMaxPieces &&
+            (pieceCount < tbMaxPieces || depth >= UCI::options.syzygyProbeDepth * ONE_PLY)) {
+            Tablebase::WDLScore wdl = Tablebase::TB.probe_wdl(board, UCI::options.syzygy50MoveRule);
+            if (wdl != Tablebase::WDL_NONE) {
+                ++searchStats.tbHits;
+                int tbScore = Tablebase::Tablebases::wdl_to_score(wdl, ply);
+                Bound tbBound = (wdl == Tablebase::WDL_WIN) ? BOUND_LOWER :
+                                (wdl == Tablebase::WDL_LOSS) ? BOUND_UPPER : BOUND_EXACT;
+                if (tbBound == BOUND_EXACT ||
+                    (tbBound == BOUND_LOWER ? tbScore >= beta : tbScore <= alpha)) {
+                    tte->save(board.key(), score_to_tt(tbScore, ply), VALUE_NONE, tbBound,
+                              std::min(254, depth + 6 * ONE_PLY), MOVE_NONE, TT.generation(), pvNode);
+                    return tbScore;
+                }
+                if constexpr (PvNode) {
+                    if (tbBound == BOUND_LOWER) {
+                        tbMinValue = tbScore;
+                        alpha = std::max(alpha, tbScore);
+                    } else {
+                        tbMaxValue = tbScore;
+                    }
+                }
+            }
+        }
+    }
+
     int staticEval;
     int correctedStaticEval;
+    bool isLazyEval = false;
     bool inCheck = board.in_check();
     ss->inCheck = inCheck;
     Color us = board.side_to_move();
@@ -1062,12 +1213,41 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         correctedStaticEval = VALUE_NONE;
     } else if (ttHit && tte->eval() != VALUE_NONE) {
         staticEval = tte->eval();
+        int agedEval = staticEval;
+        int r50 = board.halfmove_clock();
+        if (r50 > 10) {
+            agedEval = staticEval - ((r50 - 10) * staticEval) / 100;
+        }
         int correction = corrHistory.get(us, board.pawn_key());
-        correctedStaticEval = staticEval + correction;
+        correctedStaticEval = agedEval + correction;
     } else {
-        staticEval = evaluate(board, alpha, beta);
-        int correction = corrHistory.get(us, board.pawn_key());
-        correctedStaticEval = staticEval + correction;
+        // Dragon Tiered Evaluation Window (0x140040f8d)
+        int evalAlpha = alpha;
+        int evalBeta  = beta;
+        if constexpr (!PvNode) {
+            if (depth <= 4) {
+                evalAlpha = beta - 200;
+                evalBeta  = beta + 200;
+            } else if (depth < 18) {
+                int win = 10 * depth + 253;
+                evalAlpha = beta - win;
+                evalBeta  = beta + win;
+            } else {
+                evalAlpha = -35000;
+                evalBeta  = 35000;
+            }
+        }
+        staticEval = evaluate(board, evalAlpha, evalBeta, &isLazyEval);
+        int agedEval = staticEval;
+        int r50 = board.halfmove_clock();
+        if (!isLazyEval && r50 > 10) {
+            agedEval = staticEval - ((r50 - 10) * staticEval) / 100;
+        }
+        int correction = isLazyEval ? 0 : corrHistory.get(us, board.pawn_key());
+        correctedStaticEval = agedEval + correction;
+        if (!isLazyEval && !ttHit && tte && ss->excludedMove == MOVE_NONE && !stopped) {
+            tte->save(board.key(), VALUE_NONE, staticEval, BOUND_NONE, 0, MOVE_NONE, TT.generation(), pvNode);
+        }
     }
 
     ss->staticEval = staticEval;
@@ -1077,9 +1257,11 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
     if (!inCheck && ss->staticEval != VALUE_NONE) {
         if (ply >= 2 && stack[ply].staticEval != VALUE_NONE) {
-            improving = (ss->staticEval > stack[ply].staticEval);
+            improving = (ss->staticEval >= stack[ply].staticEval - 10);
         } else if (ply >= 4 && stack[ply - 2].staticEval != VALUE_NONE) {
-            improving = (ss->staticEval > stack[ply - 2].staticEval);
+            improving = (ss->staticEval >= stack[ply - 2].staticEval - 10);
+        } else {
+            improving = true;
         }
     }
 
@@ -1090,6 +1272,8 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
     int postLMRReduction = 0;
 
+    Bitboard our7thPawns = board.pieces(us, PAWN) &
+                           ((us == WHITE) ? RANK_7_BB : RANK_2_BB);
     Bitboard ourAdvancedPawns = board.pieces(us, PAWN) &
                                 ((us == WHITE) ? (RANK_6_BB | RANK_7_BB) : (RANK_3_BB | RANK_2_BB));
     Bitboard enemyAdv567 = board.pieces(enemy, PAWN) &
@@ -1104,7 +1288,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
     bool opponentJustEvadedCheck = (ply >= 1 && stack[ply + 1].inCheck);
     Bitboard ourQueensBB = board.pieces(us, QUEEN);
     bool ourQueenUnderAttack = false;
-    if (ourQueensBB) {
+    if (ourQueensBB && (pvNode || ply <= 1 || rootDepth <= 10)) {
         Square qSq = lsb(ourQueensBB);
         Bitboard occ = board.pieces();
         ourQueenUnderAttack = (pawn_attacks_bb(us, qSq) & board.pieces(enemy, PAWN)) ||
@@ -1115,12 +1299,12 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
     // Safe Razoring
     if (!pvNode && !inCheck && !usIsBareKing && !ourAdvancedPawns && !opponentJustEvadedCheck &&
-        depth <= ((rootDepth >= 11 && ply >= 1) ? 3 : 1) &&
+        depth <= ((rootDepth >= 11 && ply >= 1) ? 3 : 1) * ONE_PLY &&
         ss->excludedMove == MOVE_NONE && std::abs(alpha) < VALUE_MATE_IN_MAX_PLY) {
-        int razorMarg = (depth == 1) ? ((rootDepth >= 11 && ply >= 1) ? 260 : 450)
-                      : (depth == 2) ? 420 : 600;
+        int razorMarg = (plyDepth == 1) ? ((rootDepth >= 11 && ply >= 1) ? 260 : 450)
+                      : (plyDepth == 2) ? 420 : 600;
         if (correctedStaticEval + razorMarg <= alpha) {
-            int qVal = qsearch(board, alpha, alpha + 1, 0);
+            int qVal = qsearch_impl<false>(board, alpha, alpha + 1, 0);
             if (qVal <= alpha) {
                 return qVal;
             }
@@ -1139,18 +1323,20 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         }
     }
 
-    int maxRfpDepth = (rootDepth >= 11 && ply >= 1) ? 11 : RFP_MAX_DEPTH;
+    int maxRfpDepth = ((rootDepth >= 11 && ply >= 1) ? 11 : RFP_MAX_DEPTH) * ONE_PLY;
     if (!pvNode && !inCheck && !usIsBareKing && !enemy7thPawns && !ourQueenUnderAttack && depth <= maxRfpDepth && depth >= 1
         && ss->excludedMove == MOVE_NONE) {
-        int rfpMarg = rfp_margin(depth, improving);
+        int rfpMarg = (85 * depth / ONE_PLY) - (improving ? 30 : 0);
         if (rootDepth >= 11 && ply >= 1) {
-            rfpMarg -= 22 * depth;
+            rfpMarg -= (22 * depth) / ONE_PLY;
         }
 
         if (correctedStaticEval - rfpMarg >= beta
             && correctedStaticEval < VALUE_MATE_IN_MAX_PLY
             && std::abs(beta) < VALUE_MATE_IN_MAX_PLY) {
-            bool kingRingUnderHeavyAttack = wasInCheckPrevTurn || opponentJustEvadedCheck || enemyQueenNearExposedKing;
+            // Depth/Ply-Gated Relaxation: protect near-root tactical sacrifices (ply <= 2),
+            // but unlock Dragon-style unrestricted RFP deep in the search tree (ply >= 3).
+            bool kingRingUnderHeavyAttack = (ply <= 2) && (wasInCheckPrevTurn || opponentJustEvadedCheck || enemyQueenNearExposedKing);
             if (!kingRingUnderHeavyAttack && (rootDepth <= 10 || ply <= 1) && previousMove != MOVE_NONE) {
                 Square prevTo = previousMove.to();
                 Piece prevPc = board.piece_on(prevTo);
@@ -1166,7 +1352,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                     }
                 }
             }
-            if (!kingRingUnderHeavyAttack && depth >= 2 && (rootDepth <= 10 || ply <= 1)) {
+            if (!kingRingUnderHeavyAttack && depth >= 2 * ONE_PLY && (rootDepth <= 10 || ply <= 1)) {
                 Square ourKSq = board.king_square(us);
                 Bitboard ourKingRing = king_attacks_bb(ourKSq) | square_bb(ourKSq);
                 Bitboard occ = board.pieces();
@@ -1192,28 +1378,23 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
     bool doubleNullMove = (ply >= 1 && ply + 1 < MAX_PLY + 4 && stack[ply + 1].nullMovePruned);
     bool mateThreat = false;
 
-    if (!pvNode && ply >= 2 && !inCheck && !enemy7thPawns && (!enemyQueenNearExposedKing || (rootDepth >= 11 && ply >= 2)) && correctedStaticEval >= beta && depth >= NULL_MOVE_MIN_DEPTH &&
+    int nmpEvalThresh = (depth >= 6 * ONE_PLY) ? (beta - 9 * depth + 108) : beta;
+    if (!pvNode && ply >= 2 && !inCheck && !enemy7thPawns &&
+        (!enemyQueenNearExposedKing || (rootDepth >= 11 && ply >= 2)) &&
+        correctedStaticEval >= nmpEvalThresh && depth >= NULL_MOVE_MIN_DEPTH * ONE_PLY &&
+        (!ttHit || ttScore == VALUE_NONE || ttScore >= beta || correctedStaticEval >= ttScore) &&
         hasNonPawnMaterial && !doubleNullMove && ply >= nmpMinPly && ss->excludedMove == MOVE_NONE) {
 
-        int R = NULL_MOVE_BASE_R + depth / NULL_MOVE_DEPTH_DIVISOR;
-        if (rootDepth >= 11 && ply >= 1 && depth >= 7) {
-            R += 1;
-        }
-
-        if (correctedStaticEval - beta > NULL_MOVE_EVAL_MARGIN) {
-            R += 1;
-        }
-
-        if (!improving && depth >= 6) R++;
-
-        R = std::min(R, (depth >= 7) ? (depth - 4) : (depth - 1));
+        int R = 2 * ((depth * 150 + std::clamp(correctedStaticEval - beta, 0, 300) * 10 + 2590) / 1000);
+        if (!improving && depth >= 6 * ONE_PLY) R += ONE_PLY;
+        R = std::min(R, (depth >= 5 * ONE_PLY) ? (depth - 2 * ONE_PLY) : (depth - ONE_PLY));
 
         StateInfo si;
         board.do_null_move(si);
 
         ss->nullMovePruned = true;
 
-        int nullScore = -search(board, -beta, -beta + 1, depth - R - 1, !cutNode);
+        int nullScore = -search_impl<false>(board, -beta, -beta + 1, std::max(0, depth - R - ONE_PLY), !cutNode);
 
         board.undo_null_move();
 
@@ -1226,12 +1407,13 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                 nullScore = beta;
             }
 
-            if (depth >= NULL_MOVE_VERIFY_DEPTH && nmpMinPly == 0) {
-                int verifyDepth = depth - R;
-                if (verifyDepth < 1) verifyDepth = 1;
+            int majorPieceCount = popcount(board.pieces(QUEEN) | board.pieces(ROOK) | board.pieces(BISHOP) | board.pieces(KNIGHT));
+            int verifyMinDepth = (majorPieceCount >= 9) ? 25 : 15;
+            if (depth >= verifyMinDepth && nmpMinPly == 0) {
+                int verifyDepth = std::max(ONE_PLY, depth - R - ONE_PLY);
 
-                nmpMinPly = ply + 3 * verifyDepth / 4;
-                int verifyScore = search(board, beta - 1, beta, verifyDepth, false);
+                nmpMinPly = ply + 2;
+                int verifyScore = search_impl<false>(board, beta - 1, beta, verifyDepth, false);
                 nmpMinPly = 0;
                 if (verifyScore >= beta) {
                     return nullScore;
@@ -1245,22 +1427,13 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         }
     }
 
-    const ContinuationHistoryEntry* contHist1ply = (ply >= 1 && ply + 1 < MAX_PLY + 4 && stack[ply + 1].contHistory) ?
-                                                    stack[ply + 1].contHistory : nullptr;
-    const ContinuationHistoryEntry* contHist2ply = (ply >= 2 && ply < MAX_PLY + 4 && stack[ply].contHistory) ?
-                                                    stack[ply].contHistory : nullptr;
-    const ContinuationHistoryEntry* contHist3ply = (ply >= 3 && ply - 1 >= 0 && stack[ply - 1].contHistory) ?
-                                                    stack[ply - 1].contHistory : nullptr;
-    const ContinuationHistoryEntry* contHist4ply = (ply >= 4 && ply - 2 >= 0 && stack[ply - 2].contHistory) ?
-                                                    stack[ply - 2].contHistory : nullptr;
-
-    if (!pvNode && !inCheck && !bareKingEndgame && !enemy7thPawns && depth >= 6 &&
+    if (!pvNode && !inCheck && !bareKingEndgame && !enemy7thPawns && depth >= 6 * ONE_PLY &&
         ss->excludedMove == MOVE_NONE &&
         correctedStaticEval != VALUE_NONE && correctedStaticEval >= beta - 100 &&
         std::abs(beta) < VALUE_MATE_IN_MAX_PLY) {
 
         int probCutBeta = std::max(beta, correctedStaticEval) + 200;
-        int probCutDepth = std::max(1, depth - 4);
+        int probCutDepth = std::max(ONE_PLY, depth - 4 * ONE_PLY);
 
         MoveList captures;
         MoveGen::generate_captures(board, captures);
@@ -1283,11 +1456,11 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
             StateInfo si;
             board.do_move(m, si);
 
-            int qScore = -qsearch(board, -probCutBeta, -probCutBeta + 1, 0);
+            int qScore = -qsearch_impl<false>(board, -probCutBeta, -probCutBeta + 1, 0);
 
             if (qScore >= probCutBeta) {
-                int probCutScore = -search(board, -probCutBeta, -probCutBeta + 1,
-                                           probCutDepth, !cutNode);
+                int probCutScore = -search_impl<false>(board, -probCutBeta, -probCutBeta + 1,
+                                                       probCutDepth, !cutNode);
 
                 board.undo_move(m);
 
@@ -1305,15 +1478,31 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
     int searchDepth = depth - postLMRReduction;
     if (searchDepth < 1 && depth >= 1) searchDepth = 1;
-    if (!inCheck && !ttMove && depth >= IIR_MIN_DEPTH) {
-        if (pvNode) {
-            searchDepth -= IIR_PV_REDUCTION;
-        } else if (cutNode) {
-            searchDepth -= IIR_CUT_REDUCTION;
-        } else if (ply > 2) {
-            searchDepth -= IIR_REDUCTION;
+    if (!inCheck && ss->excludedMove == MOVE_NONE && searchDepth >= 16 &&
+        (!ttHit || ttDepth < searchDepth - 14) && correctedStaticEval + 100 >= beta) {
+        int iidDepth = std::max(ONE_PLY, (searchDepth - 14) & ~1);
+        search_impl<PvNode>(board, alpha, beta, iidDepth, cutNode);
+        if (UNLIKELY(stopped)) return 0;
+        TTEntry* iidTte = TT.probe(board.key(), ttHit);
+        if (ttHit && iidTte) {
+            tte = iidTte;
+            ttScore = score_from_tt(tte->score(), ply);
+            ttDepth = tte->depth();
+            ttBound = tte->bound();
+            ttMove = tte->move();
+            if (ttMove != MOVE_NONE && (!MoveGen::is_pseudo_legal(board, ttMove) || !MoveGen::is_legal(board, ttMove))) {
+                ttMove = MOVE_NONE;
+            }
         }
-        if (searchDepth < 1) searchDepth = 1;
+    } else if (!inCheck && !ttMove && searchDepth >= IIR_MIN_DEPTH * ONE_PLY) {
+        if (pvNode) {
+            searchDepth -= IIR_PV_REDUCTION * ONE_PLY;
+        } else if (cutNode) {
+            searchDepth -= IIR_CUT_REDUCTION * ONE_PLY;
+        } else if (ply > 2) {
+            searchDepth -= IIR_REDUCTION * ONE_PLY;
+        }
+        if (searchDepth < ONE_PLY) searchDepth = ONE_PLY;
     }
 
     Move bestMove = MOVE_NONE;
@@ -1331,8 +1520,22 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
     const bool rootNode = (ply == 0);
 
-    MovePicker mp(board, ttMoves, ttMoveCount, ply, killers, counterMoves, history, previousMove,
+    MovePicker mp(board, ttMove, ply, killers, counterMoves, history, previousMove,
                   contHist1ply, contHist2ply, &captureHist, contHist3ply, contHist4ply);
+    bool tacticalRazor = false;
+    if constexpr (!PvNode) {
+        // Depth/Ply-Gated Quadratic Razoring (Dragon 0x140041366):
+        // At ply <= 2 keep strict guards; at ply >= 3 only block on 7th-rank promotion pawns.
+        bool razorPawnBlocked = (ply <= 2) ? (ourAdvancedPawns != 0) : (our7thPawns != 0);
+        bool razorEvasionBlocked = (ply <= 2) && opponentJustEvadedCheck;
+        if (!inCheck && !usIsBareKing && !razorPawnBlocked && !razorEvasionBlocked &&
+            !mateThreat && ss->excludedMove == MOVE_NONE && depth <= 15 &&
+            std::abs(alpha) < VALUE_MATE_IN_MAX_PLY &&
+            correctedStaticEval + depth * (depth + 25) < beta) {
+            mp.enable_tactical_only(depth < 6);
+            tacticalRazor = true;
+        }
+    }
 
     size_t rootMoveIdx = 0;
     Move m;
@@ -1349,6 +1552,8 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                             (bishop_attacks_bb(eqSq, occ) & board.pieces(us, BISHOP)) |
                             (rook_attacks_bb(eqSq, occ) & board.pieces(us, ROOK));
     }
+
+    const bool ttMoveIsCapture = (ttMove != MOVE_NONE) && (!board.empty(ttMove.to()) || ttMove.is_enpassant());
 
     while (true) {
         if (rootNode) {
@@ -1405,118 +1610,135 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         PieceType movedPt = type_of(movedPiece);
         Color us = board.side_to_move();
 
+        int moveStatScore = 0;
+        if (!isCapture) {
+            moveStatScore = 2 * history.get(us, m)
+                + (contHist1ply ? contHist1ply->get(movedPt, m.to()) : 0)
+                + (contHist2ply ? contHist2ply->get(movedPt, m.to()) : 0)
+                + (contHist4ply ? contHist4ply->get(movedPt, m.to()) : 0);
+        } else {
+            Piece capPc = board.piece_on(m.to());
+            PieceType capPt = (capPc != NO_PIECE) ? type_of(capPc) : (m.is_enpassant() ? PAWN : NO_PIECE_TYPE);
+            moveStatScore = (capPt != NO_PIECE_TYPE) ? captureHist.get(movedPiece, m.to(), capPt) : 0;
+        }
         ss->currentMove = m;
+        ss->statScore = moveStatScore;
 
         bool isDiscoveredAttack = false;
-        if (!givesCheck) {
-            Square enemyKSq = board.king_square(~us);
-            if (!isCapture && !mp.hasMoveInfo) {
-                Bitboard kZone = king_attacks_bb(enemyKSq) | square_bb(enemyKSq);
-                Bitboard occ = board.pieces() ^ square_bb(m.from());
-                Bitboard atk = (movedPt == PAWN) ? pawn_attacks_bb(us, m.to()) : attacks_bb(movedPt, m.to(), occ);
-                Bitboard enemyTargets = kZone;
-                if (!deepNonRoot) {
-                    if (movedPt == PAWN) enemyTargets |= (board.pieces(~us) ^ board.pieces(~us, PAWN, KING));
-                    else if (movedPt == KNIGHT || movedPt == BISHOP || movedPt == QUEEN) enemyTargets |= board.pieces(~us, ROOK, QUEEN);
-                    else if (movedPt == ROOK) enemyTargets |= board.pieces(~us, QUEEN);
-                }
-                if (atk & enemyTargets) {
-                    attacksKingZone = true;
-                }
-                if (!deepFastMode && !attacksKingZone && (movedPt == ROOK || movedPt == BISHOP || movedPt == QUEEN)) {
-                    Bitboard ray = line_bb(m.to(), enemyKSq);
-                    if (ray) {
-                        bool sliderMatchesRay = (movedPt == ROOK) ? (file_of(m.to()) == file_of(enemyKSq) || rank_of(m.to()) == rank_of(enemyKSq)) :
-                                                (movedPt == BISHOP) ? (file_of(m.to()) != file_of(enemyKSq) && rank_of(m.to()) != rank_of(enemyKSq)) : true;
-                        if (sliderMatchesRay) {
-                            Bitboard between = between_bb(m.to(), enemyKSq);
-                            Bitboard blockers = between & occ;
-                            if (blockers && (blockers & board.pieces(us)) == blockers && popcount(blockers) == 1) {
-                                attacksKingZone = true;
+        bool attacksQueen = false;
+        bool defendsQueenAttacker = false;
+        bool evadesQueenThreat = false;
+        bool attacksRook = false;
+        bool isAdvancedPawnPush = (movedPt == PAWN && relative_rank(us, m.to()) >= (deepNonRoot ? RANK_6 : RANK_5));
+        bool supportsPassedPawn = false;
+        bool needTacticalQuietDetail = !isCapture && !isPromotion && (pvNode || ply <= 1);
+
+        if (needTacticalQuietDetail) {
+            if (!givesCheck) {
+                Square enemyKSq = board.king_square(~us);
+                if (!mp.hasMoveInfo) {
+                    Bitboard kZone = king_attacks_bb(enemyKSq) | square_bb(enemyKSq);
+                    Bitboard occ = board.pieces() ^ square_bb(m.from());
+                    Bitboard atk = (movedPt == PAWN) ? pawn_attacks_bb(us, m.to()) : attacks_bb(movedPt, m.to(), occ);
+                    Bitboard enemyTargets = kZone;
+                    if (!deepNonRoot) {
+                        if (movedPt == PAWN) enemyTargets |= (board.pieces(~us) ^ board.pieces(~us, PAWN, KING));
+                        else if (movedPt == KNIGHT || movedPt == BISHOP || movedPt == QUEEN) enemyTargets |= board.pieces(~us, ROOK, QUEEN);
+                        else if (movedPt == ROOK) enemyTargets |= board.pieces(~us, QUEEN);
+                    }
+                    if (atk & enemyTargets) {
+                        attacksKingZone = true;
+                    }
+                    if (!deepFastMode && !attacksKingZone && (movedPt == ROOK || movedPt == BISHOP || movedPt == QUEEN)) {
+                        Bitboard ray = line_bb(m.to(), enemyKSq);
+                        if (ray) {
+                            bool sliderMatchesRay = (movedPt == ROOK) ? (file_of(m.to()) == file_of(enemyKSq) || rank_of(m.to()) == rank_of(enemyKSq)) :
+                                                    (movedPt == BISHOP) ? (file_of(m.to()) != file_of(enemyKSq) && rank_of(m.to()) != rank_of(enemyKSq)) : true;
+                            if (sliderMatchesRay) {
+                                Bitboard between = between_bb(m.to(), enemyKSq);
+                                Bitboard blockers = between & occ;
+                                if (blockers && (blockers & board.pieces(us)) == blockers && popcount(blockers) == 1) {
+                                    attacksKingZone = true;
+                                }
                             }
                         }
                     }
                 }
-            }
-            if ((board.blockers_for_king(~us) & square_bb(m.from())) &&
-                !is_aligned(m.from(), m.to(), enemyKSq)) {
-                isDiscoveredAttack = true;
-            } else if (!deepFastMode) {
-                Bitboard backRankMinors = board.pieces(~us, KNIGHT, BISHOP) & ((~us == BLACK) ? RANK_8_BB : RANK_1_BB);
-                Bitboard enemyHeavy = board.pieces(~us, ROOK, QUEEN) | backRankMinors;
-                if (enemyHeavy) {
-                    Bitboard rAtk = rook_attacks_bb(m.from(), board.pieces());
-                    Bitboard friendlyR = rAtk & board.pieces(us, ROOK, QUEEN);
-                    Bitboard enemyR = rAtk & enemyHeavy;
-                    if (friendlyR && enemyR) {
-                        Square fSq = lsb(friendlyR);
-                        while (enemyR) {
-                            Square eSq = pop_lsb(enemyR);
-                            if (is_aligned(fSq, m.from(), eSq) && !is_aligned(m.from(), m.to(), eSq)) {
-                                isDiscoveredAttack = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!isDiscoveredAttack) {
-                        Bitboard bAtk = bishop_attacks_bb(m.from(), board.pieces());
-                        Bitboard friendlyB = bAtk & board.pieces(us, BISHOP, QUEEN);
-                        Bitboard enemyB = bAtk & enemyHeavy;
-                        if (friendlyB && enemyB) {
-                            Square fSq = lsb(friendlyB);
-                            while (enemyB) {
-                                Square eSq = pop_lsb(enemyB);
+                if ((board.blockers_for_king(~us) & square_bb(m.from())) &&
+                    !is_aligned(m.from(), m.to(), enemyKSq)) {
+                    isDiscoveredAttack = true;
+                } else if (!deepFastMode) {
+                    Bitboard backRankMinors = board.pieces(~us, KNIGHT, BISHOP) & ((~us == BLACK) ? RANK_8_BB : RANK_1_BB);
+                    Bitboard enemyHeavy = board.pieces(~us, ROOK, QUEEN) | backRankMinors;
+                    if (enemyHeavy) {
+                        Bitboard rAtk = rook_attacks_bb(m.from(), board.pieces());
+                        Bitboard friendlyR = rAtk & board.pieces(us, ROOK, QUEEN);
+                        Bitboard enemyR = rAtk & enemyHeavy;
+                        if (friendlyR && enemyR) {
+                            Square fSq = lsb(friendlyR);
+                            while (enemyR) {
+                                Square eSq = pop_lsb(enemyR);
                                 if (is_aligned(fSq, m.from(), eSq) && !is_aligned(m.from(), m.to(), eSq)) {
                                     isDiscoveredAttack = true;
                                     break;
                                 }
                             }
                         }
+                        if (!isDiscoveredAttack) {
+                            Bitboard bAtk = bishop_attacks_bb(m.from(), board.pieces());
+                            Bitboard friendlyB = bAtk & board.pieces(us, BISHOP, QUEEN);
+                            Bitboard enemyB = bAtk & enemyHeavy;
+                            if (friendlyB && enemyB) {
+                                Square fSq = lsb(friendlyB);
+                                while (enemyB) {
+                                    Square eSq = pop_lsb(enemyB);
+                                    if (is_aligned(fSq, m.from(), eSq) && !is_aligned(m.from(), m.to(), eSq)) {
+                                        isDiscoveredAttack = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Bitboard enemyQueens = enemyQueensNode;
+            if (!deepFastMode && enemyQueens) {
+                Bitboard moveAtk = (movedPt == PAWN)
+                    ? pawn_attacks_bb(us, m.to())
+                    : attacks_bb(movedPt, m.to(), board.pieces() ^ square_bb(m.from()));
+                attacksQueen = (moveAtk & enemyQueens) != 0;
+                if (!deepNonRoot && ourQAttackersNode && (moveAtk & ourQAttackersNode)) {
+                    defendsQueenAttacker = true;
+                }
+            }
+            evadesQueenThreat = !deepFastMode && ourQueenUnderAttack && movedPt == QUEEN;
+            if (!deepNonRoot) {
+                Bitboard enemyRooks = board.pieces(~us, ROOK);
+                if (enemyRooks) {
+                    if (movedPt == PAWN) {
+                        attacksRook = (pawn_attacks_bb(us, m.to()) & enemyRooks) != 0;
+                    } else if (movedPt == KNIGHT || movedPt == BISHOP) {
+                        attacksRook = (attacks_bb(movedPt, m.to(), board.pieces()) & enemyRooks) != 0;
+                    }
+                }
+                Bitboard candidatePawns = (movedPt == KING && board.pieces(QUEEN) == 0)
+                    ? (board.pieces(us, PAWN) & ((us == WHITE) ? (RANK_5_BB | RANK_6_BB | RANK_7_BB) : (RANK_4_BB | RANK_3_BB | RANK_2_BB)))
+                    : ourAdvancedPawns;
+                while (candidatePawns) {
+                    Square psq = pop_lsb(candidatePawns);
+                    if (!(Eval::passed_pawn_mask(us, psq) & board.pieces(~us, PAWN))) {
+                        if (king_attacks_bb(psq) & square_bb(m.to())) {
+                            supportsPassedPawn = true;
+                            break;
+                        }
                     }
                 }
             }
         }
-        Bitboard enemyQueens = enemyQueensNode;
-        bool attacksQueen = false;
-        bool defendsQueenAttacker = false;
-        if (!deepFastMode && enemyQueens && !isCapture) {
-            Bitboard moveAtk = (movedPt == PAWN)
-                ? pawn_attacks_bb(us, m.to())
-                : attacks_bb(movedPt, m.to(), board.pieces() ^ square_bb(m.from()));
-            attacksQueen = (moveAtk & enemyQueens) != 0;
-            if (!deepNonRoot && ourQAttackersNode && (moveAtk & ourQAttackersNode)) {
-                defendsQueenAttacker = true;
-            }
-        }
-        bool evadesQueenThreat = !deepFastMode && ourQueenUnderAttack && movedPt == QUEEN;
-        Bitboard enemyRooks = board.pieces(~us, ROOK);
-        bool attacksRook = false;
-        if (!deepNonRoot && enemyRooks) {
-            if (movedPt == PAWN) {
-                attacksRook = (pawn_attacks_bb(us, m.to()) & enemyRooks) != 0;
-            } else if (movedPt == KNIGHT || movedPt == BISHOP) {
-                attacksRook = (attacks_bb(movedPt, m.to(), board.pieces()) & enemyRooks) != 0;
-            }
-        }
-        bool isAdvancedPawnPush = (movedPt == PAWN && relative_rank(us, m.to()) >= (deepNonRoot ? RANK_6 : RANK_5));
-        bool supportsPassedPawn = false;
-        if (!deepNonRoot) {
-            Bitboard candidatePawns = (movedPt == KING && board.pieces(QUEEN) == 0)
-                ? (board.pieces(us, PAWN) & ((us == WHITE) ? (RANK_5_BB | RANK_6_BB | RANK_7_BB) : (RANK_4_BB | RANK_3_BB | RANK_2_BB)))
-                : ourAdvancedPawns;
-            while (candidatePawns) {
-                Square psq = pop_lsb(candidatePawns);
-                if (!(Eval::passed_pawn_mask(us, psq) & board.pieces(~us, PAWN))) {
-                    if (king_attacks_bb(psq) & square_bb(m.to())) {
-                        supportsPassedPawn = true;
-                        break;
-                    }
-                }
-            }
-        }
-        bool isTacticalQuiet = deepNonRoot
-            ? (givesCheck || ((attacksKingZone || isDiscoveredAttack || isAdvancedPawnPush || attacksQueen) && (ply <= 1 || moveCount <= 4)))
-            : (attacksKingZone || isDiscoveredAttack || givesCheck || isAdvancedPawnPush || attacksQueen || attacksRook || supportsPassedPawn || defendsQueenAttacker || evadesQueenThreat);
+        bool isTacticalQuiet = (pvNode || ply <= 1)
+            ? (attacksKingZone || isDiscoveredAttack || givesCheck || isAdvancedPawnPush || attacksQueen || attacksRook || supportsPassedPawn || defendsQueenAttacker || evadesQueenThreat)
+            : ((ply == 2) ? (givesCheck || isAdvancedPawnPush) : givesCheck);
 
         bool previousWasViolent = false;
         if (previousMove != MOVE_NONE) {
@@ -1533,7 +1755,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         if (!pvNode && !inCheck && bestScore > VALUE_MATED_IN_MAX_PLY) {
 
             if (isCapture || givesCheck) {
-                if (isCapture && !givesCheck && depth <= SEE_CAPTURE_MAX_DEPTH) {
+                if (isCapture && !givesCheck && depth <= SEE_CAPTURE_MAX_DEPTH * ONE_PLY) {
                     Square ekSq_cap = board.king_square(~us);
                     Bitboard ekZone_cap = king_attacks_bb(ekSq_cap) | square_bb(ekSq_cap);
                     bool captureNearKing = (ekZone_cap & square_bb(m.to())) != 0;
@@ -1541,16 +1763,16 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                     PieceType capturedType = (capturedPiece != NO_PIECE) ? type_of(capturedPiece) :
                                              (m.is_enpassant() ? PAWN : NO_PIECE_TYPE);
 
-                    if ((captureNearKing && tacticalBypass) || (!deepNonRoot && capturedType >= KNIGHT && depth <= 4)) {
+                    if ((captureNearKing && tacticalBypass) || (!deepNonRoot && capturedType >= KNIGHT && depth <= 4 * ONE_PLY)) {
                     } else {
 
                         int seeThreshold;
                         if (capturedType >= PAWN && capturedType <= QUEEN) {
-                            seeThreshold = improving ? -150 * depth : -130 * depth;
+                            seeThreshold = improving ? -150 * plyDepth : -130 * plyDepth;
                         } else {
                             seeThreshold = improving ?
-                                -SEE_CAPTURE_IMPROVING_FACTOR * depth :
-                                -SEE_CAPTURE_NOT_IMPROVING_FACTOR * depth;
+                                -SEE_CAPTURE_IMPROVING_FACTOR * plyDepth :
+                                -SEE_CAPTURE_NOT_IMPROVING_FACTOR * plyDepth;
                         }
 
                         bool isEnemyAdvPawn = (capturedType == PAWN && relative_rank(~us, m.to()) >= RANK_6);
@@ -1559,32 +1781,38 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                         }
 
                         if (!isTTMove && !SEE::see_ge(board, m, seeThreshold)) {
-                            continue;
+                            // Dragon 0x140042150: rescue bad SEE captures with very high history
+                            if (moveStatScore < 8000) {
+                                continue;
+                            }
                         }
                     }
                 }
             }
             else if (!isPromotion) {
                 if (!tacticalBypass) {
-                    int maxLmpDepth = (rootDepth >= 11) ? 12 : LMP_MAX_DEPTH;
-                    if (depth <= maxLmpDepth) {
-                        int lmpThresh = lmp_threshold(depth, improving);
-                        if (rootDepth >= 11 && ply >= 1) {
-                            lmpThresh = std::max(2, (lmpThresh * 3) / 5);
-                        }
+                    int lmrHalf = LMRHalfTableNonPV[improving ? 1 : 0][std::min(depth, 127)][std::min(moveCount, 63)];
+                    int lmrHalfDepth = std::max(0, depth - lmrHalf);
+                    if (depth <= 23) {
+                        // Dragon 0x140041517: LMP threshold = floor(1.5 * SelectivityTable[imp][min(d, 23)])
+                        int selBase = SelectivityTable[improving ? 1 : 0][std::min(depth, 23)];
+                        int lmpThresh = (selBase * 3) >> 1;
                         if (moveCount > lmpThresh) {
-                            if (!isTacticalQuiet && !killers.is_killer(ply, m) && history.get(us, m) < 2000) {
+                            bool lmpProtected = (ply <= 2)
+                                ? (isTacticalQuiet || killers.is_killer(ply, m) || moveStatScore >= 2000)
+                                : (givesCheck || killers.is_killer(ply, m));
+                            if (!lmpProtected) {
+                                mp.skip_quiets();
                                 continue;
                             }
                         }
                     }
-                    int maxFutilDepth = (rootDepth >= 11) ? 11 : FUTILITY_MAX_DEPTH;
-                    if (!usIsBareKing && depth <= maxFutilDepth && depth >= 1) {
-                        int futilMarg = futility_margin(depth, improving);
-                        if (rootDepth >= 11 && ply >= 1) {
-                            futilMarg -= 35 * depth;
-                        }
-                        if (correctedStaticEval + futilMarg <= alpha) {
+                    int maxFutilDepth = ((rootDepth >= 11) ? 11 : FUTILITY_MAX_DEPTH) * ONE_PLY;
+                    if (!usIsBareKing && lmrHalfDepth <= maxFutilDepth && depth >= 1) {
+                        // Dragon 0x140041921: FutilityValue = static_eval + 32 * rem_depth + 112 (with -30 on tacticalRazor)
+                        int futilMarg = 32 * std::max(1, lmrHalfDepth) + 112 + (improving ? 0 : 20);
+                        int futilTarget = tacticalRazor ? (alpha - 30) : alpha;
+                        if (correctedStaticEval + futilMarg <= futilTarget) {
                             bool kingAttacksPiece = (movedPt == KING) &&
                                 ((king_attacks_bb(m.to()) & (board.pieces(~us) ^ board.pieces(~us, PAWN, KING))) != 0);
                             if (!isTacticalQuiet && !kingAttacksPiece && !killers.is_killer(ply, m) && !isTTMove) {
@@ -1592,36 +1820,25 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                             }
                         }
                     }
-                    if (!isTacticalQuiet && depth <= (deepNonRoot ? 8 : HISTORY_LEAF_PRUNING_DEPTH) && moveCount > (deepNonRoot ? 3 : 4)) {
-                        int histScore = history.get(board.side_to_move(), m);
-                        int histMarg = deepNonRoot ? 4000 : HISTORY_LEAF_PRUNING_MARGIN;
-                        if (histScore < -histMarg * depth) {
-                            continue;
+                    if (!isTacticalQuiet && lmrHalfDepth <= 9 * ONE_PLY && moveCount > 3 && !killers.is_killer(ply, m)) {
+                        // Dragon 0x14004184e: Early stage all-negative 3-table history pruning (depth <= 12 half-plies)
+                        if (depth <= 12) {
+                            int hMain  = history.get(us, m);
+                            int hCont1 = contHist1ply ? contHist1ply->get(movedPt, m.to()) : 0;
+                            int hCont2 = contHist2ply ? contHist2ply->get(movedPt, m.to()) : 0;
+                            if (hMain < 0 && hCont1 < 0 && hCont2 < 0) {
+                                continue;
+                            }
                         }
-                    }
-                    if (!isTacticalQuiet && depth <= (deepNonRoot ? 7 : COUNTER_HIST_PRUNING_DEPTH) && contHist1ply && moveCount > (deepNonRoot ? 3 : 5)) {
-                        PieceType pt = type_of(movedPiece);
-                        int cmHistScore = contHist1ply->get(pt, m.to());
-                        int cmMarg = deepNonRoot ? 2000 : COUNTER_HIST_PRUNING_MARGIN;
-
-                        if (cmHistScore < -cmMarg * depth) {
-                            continue;
-                        }
-                    }
-                    if (!isTacticalQuiet && depth <= (deepNonRoot ? 6 : FOLLOWUP_HIST_PRUNING_DEPTH) && ply >= 4 && stack[ply - 2].contHistory && moveCount > (deepNonRoot ? 4 : 6)) {
-                        const ContinuationHistoryEntry* contHist4ply = stack[ply - 2].contHistory;
-                        PieceType pt = type_of(movedPiece);
-                        int followupScore = contHist4ply->get(pt, m.to());
-
-                        if (followupScore < -FOLLOWUP_HIST_PRUNING_MARGIN * depth) {
+                        int histEffD = std::max(1, (lmrHalfDepth + 1) / ONE_PLY);
+                        if (moveStatScore < -3500 * histEffD) {
                             continue;
                         }
                     }
 
-                    if (depth <= (deepNonRoot ? 7 : SEE_QUIET_MAX_DEPTH)) {
-                        int seeThreshold = improving ?
-                            -SEE_QUIET_IMPROVING_FACTOR * depth :
-                            -SEE_QUIET_NOT_IMPROVING_FACTOR * depth;
+                    if (lmrHalfDepth <= (deepNonRoot ? 14 : SEE_QUIET_MAX_DEPTH * ONE_PLY)) {
+                        // Dragon 0x14004158f: Linear Quiet SEE threshold = -42 * half_ply_depth
+                        int seeThreshold = -42 * std::max(1, lmrHalfDepth);
                         // King-zone/discovered-attack quiets are potential sacrifices
                         // (Qh6/Nxf7 class): never SEE-prune them, let search decide.
                         if (!isTacticalQuiet && !isTTMove && !killers.is_killer(ply, m) &&
@@ -1637,24 +1854,31 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         int currentExtensions = (ply >= 1) ? stack[ply + 1].extensions : 0;
         int doubleExtensions = (ply >= 1) ? stack[ply + 1].doubleExtensions : 0;
         int tripleExtensions = (ply >= 1) ? stack[ply + 1].tripleExtensions : 0;
+        const int maxHalfExtensions = MAX_EXTENSIONS * ONE_PLY;
 
         int fractionalExt = 0;
 
-        if (givesCheck && currentExtensions < MAX_EXTENSIONS && depth >= 2) {
+        if (givesCheck && currentExtensions < maxHalfExtensions && depth >= 2 * ONE_PLY) {
             bool seeZero = (mp.hasMoveInfo && (mp.lastFlags & MovePicker::FLAG_SEE_GE_ZERO)) ||
                            SEE::see_ge(board, m, 0);
-            int minCheckExtDepth = (board.pieces(QUEEN) == 0) ? 4 : 6;
-            if (seeZero ? (pvNode || depth >= minCheckExtDepth || (ply <= 4 && depth >= 2)) : (ply <= 2 && depth >= 4)) {
-                fractionalExt += FRAC_EXT_CHECK;
+            int minCheckExtDepth = ((board.pieces(QUEEN) == 0) ? 4 : 6) * ONE_PLY;
+            if constexpr (PvNode) {
+                if (seeZero ? (depth >= 2 * ONE_PLY) : (ply <= 2 && depth >= 4 * ONE_PLY)) {
+                    fractionalExt += FRAC_EXT_CHECK;
+                }
+            } else {
+                if (seeZero && depth >= minCheckExtDepth) {
+                    fractionalExt += FRAC_EXT_CHECK_PARTIAL;
+                }
             }
         }
 
         bool parentAlreadyExtended = (ply >= 2 && stack[ply + 1].extensions > stack[ply].extensions);
-        if (inCheck && !parentAlreadyExtended && currentExtensions < MAX_EXTENSIONS && moveCount == 1) {
+        if (inCheck && !parentAlreadyExtended && currentExtensions < maxHalfExtensions && moveCount == 1) {
             fractionalExt = std::max(fractionalExt, FRAC_EXT_SINGULAR);
         }
 
-        if (movedPt == PAWN && currentExtensions < MAX_EXTENSIONS && depth >= 2) {
+        if (movedPt == PAWN && currentExtensions < maxHalfExtensions && depth >= 2 * ONE_PLY) {
             Rank toRank = relative_rank(us, m.to());
             if (toRank == RANK_7) {
                 fractionalExt = std::max(fractionalExt, FRAC_EXT_PASSED_PAWN);
@@ -1664,37 +1888,28 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
             }
         }
 
-        if (mateThreat && currentExtensions < MAX_EXTENSIONS && fractionalExt < FRAC_EXT_SCALE) {
+        if (mateThreat && currentExtensions < maxHalfExtensions && fractionalExt < 2 * FRAC_EXT_SCALE) {
             fractionalExt = std::max(fractionalExt, FRAC_EXT_MATE_THREAT);
         }
 
-        if (!rootNode && ss->excludedMove == MOVE_NONE && !singularSearched && depth >= SINGULAR_DEPTH && isTTMove &&
-            ttHit && ttBound != BOUND_UPPER && ttDepth >= depth - 3 &&
-            std::abs(ttScore) < VALUE_MATE_IN_MAX_PLY && currentExtensions < MAX_EXTENSIONS) {
+        if (!rootNode && ss->excludedMove == MOVE_NONE && !singularSearched && depth >= 12 && isTTMove &&
+            ttHit && ttBound != BOUND_UPPER && ttDepth >= depth - 7 &&
+            std::abs(ttScore) < VALUE_MATE_IN_MAX_PLY && currentExtensions < maxHalfExtensions) {
 
             singularSearched = true;
 
-            int singularMargin = SINGULAR_MARGIN;
-
-            int depthDiff = depth - ttDepth;
-            if (depthDiff > 0) {
-                singularMargin += depthDiff * SINGULAR_TT_DEPTH_PENALTY;
+            // Dragon 0x1400415ea & 0x140042e87: singular_beta = tt_score - max(8, (56 * depth) / 100), singular_depth = (depth / 2) & ~1
+            int singularMargin = std::max(8, (56 * depth) / 100);
+            if (!improving) {
+                singularMargin += 4;
             }
-
-            if (improving) {
-                singularMargin -= SINGULAR_IMPROVING_BONUS;
-            }
-            if (pvNode) {
-                singularMargin -= 5;
-            }
-
-            int singularBeta = std::max(ttScore - singularMargin * depth / 8, -VALUE_MATE);
-            int singularDepth = std::min((depth - 3) / 2, 6);
+            int singularBeta = std::max(ttScore - singularMargin, -VALUE_MATE);
+            int singularDepth = std::clamp((depth / 2) & ~1, ONE_PLY, 6 * ONE_PLY);
 
 
             int savedCutoffCnt = ss->cutoffCnt;
             ss->excludedMove = m;
-            int singularScore = search(board, singularBeta - 1, singularBeta, singularDepth, cutNode);
+            int singularScore = search_impl<false>(board, singularBeta - 1, singularBeta, singularDepth, cutNode);
             ss->excludedMove = MOVE_NONE;
             ss->currentMove = m;
             ss->cutoffCnt = savedCutoffCnt;
@@ -1704,22 +1919,15 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
                 fractionalExt = FRAC_EXT_SINGULAR;
 
-                if (!pvNode) {
-                    if (singularMarginDiff > SINGULAR_DOUBLE_EXT_MARGIN &&
-                        doubleExtensions < DOUBLE_EXT_LIMIT) {
-                        fractionalExt = FRAC_EXT_SINGULAR_DOUBLE;
-                        ++doubleExtensions;
-                        if (!isCapture && singularMarginDiff > SINGULAR_TRIPLE_EXT_MARGIN &&
-                            tripleExtensions < TRIPLE_EXT_LIMIT) {
-                            fractionalExt += FRAC_EXT_PV_MOVE;
-                            ++tripleExtensions;
-                        }
-                    }
+                if (doubleExtensions < DOUBLE_EXT_LIMIT &&
+                    singularMarginDiff > (pvNode ? (SINGULAR_DOUBLE_EXT_MARGIN * 2) : SINGULAR_DOUBLE_EXT_MARGIN)) {
+                    fractionalExt = FRAC_EXT_SINGULAR_DOUBLE;
+                    ++doubleExtensions;
                 }
             }
-
-            else if (!pvNode && ply >= 2 && cutNode && ttDepth >= depth - 2 && singularBeta >= beta) {
-                return singularBeta;
+            // Dragon 0x140042f14: Multi-Cut when excluded search score > beta or singularBeta >= beta
+            else if (!pvNode && ply >= 2 && (singularScore > beta || (cutNode && ttDepth >= depth - 2 * ONE_PLY && singularBeta >= beta))) {
+                return (singularScore > beta) ? beta : singularBeta;
             }
             else if (!pvNode && !givesCheck && cutNode && fractionalExt == 0 && ttScore >= beta) {
                 fractionalExt = -FRAC_EXT_SINGULAR;
@@ -1727,16 +1935,16 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         }
 
         int extension = fractionalExt / FRAC_EXT_SCALE;
-        extension = std::clamp(extension, -2, 2);
+        extension = std::clamp(extension, -4, 4);
 
         if (extension > 0 && ply >= rootDepth * MAX_EXTENSION_PLY_RATIO) {
             extension = 0;
         }
 
-        int newDepth = searchDepth - 1 + extension;
+        int newDepth = searchDepth - ONE_PLY + extension;
 
-        if (newDepth < -2) {
-            newDepth = -2;
+        if (newDepth < -4) {
+            newDepth = -4;
         }
 
         if (ss->ply >= 0 && ss->ply < MAX_PLY) {
@@ -1749,12 +1957,13 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         int reduction = 0;
         bool lmrApplied = false;
 
-        if (depth >= LMR_MIN_DEPTH && moveCount > 1 && !isCapture && !isPromotion &&
+        if (depth >= LMR_MIN_DEPTH * ONE_PLY && moveCount > 1 && !isCapture && !isPromotion &&
             (!givesCheck || (!rootNode && !pvNode && moveCount > 4))) {
             bool isAdvancedPawnPush = false;
             if (movedPt == PAWN) {
                 Rank toRank = relative_rank(us, m.to());
-                if (toRank >= (deepNonRoot ? RANK_6 : RANK_5)) {
+                // At ply >= 3, only 7th-rank pawn pushes bypass LMR completely (Dragon style)
+                if (toRank >= ((ply >= 3) ? RANK_7 : (deepNonRoot ? RANK_6 : RANK_5))) {
                     isAdvancedPawnPush = true;
                 }
             }
@@ -1774,115 +1983,109 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
             bool onMatePath = (bestScore >= VALUE_MATE_IN_MAX_PLY || bestScore <= VALUE_MATED_IN_MAX_PLY);
 
             if (!isAdvancedPawnPush && !isKingApproachInMopUp && !onMatePath && extension <= 0) {
-                reduction = LMRTable[std::min(depth, 63)][std::min(moveCount, 63)];
+                int halfRed = PvNode
+                    ? LMRHalfTablePV[improving ? 1 : 0][std::min(depth, 127)][std::min(moveCount, 63)]
+                    : LMRHalfTableNonPV[improving ? 1 : 0][std::min(depth, 127)][std::min(moveCount, 63)];
                 lmrApplied = true;
 
+                // Dragon 0x140041c03: CutNode & TT Capture Penalty (+2 half-plies)
                 if (cutNode) {
-                    reduction += 1;
+                    halfRed += 2;
                     if (!ttMove) {
-                        reduction += 1;
+                        halfRed += 2;
                     }
+                }
+                if (ttMoveIsCapture) {
+                    halfRed += 2;
                 }
 
-                if (!improving) {
-                    reduction += 1;
-                }
-                if (ply + 2 < MAX_PLY + 4) {
-                    int childCutoffs = stack[ply + 2].cutoffCnt;
-                    if (childCutoffs > 2) {
-                        reduction += 1;
-                    }
+                if (ply + 2 < MAX_PLY + 4 && stack[ply + 2].cutoffCnt > 2) {
+                    halfRed += 1;
                 }
 
                 if (!isTacticalQuiet) {
-                    if (moveCount > 12) {
-                        reduction += 1;
+                    if (moveCount > 10) {
+                        halfRed += 1;
                     }
-                    if (depth >= 10 && moveCount > 6) {
-                        reduction += 1;
+                    if (depth >= 10 * ONE_PLY && moveCount > 6) {
+                        halfRed += 1;
                     }
-                    if (rootDepth >= 11 && ply >= 1) {
-                        if (!pvNode && moveCount > 2) {
-                            reduction += 1;
+                    if (!pvNode && ply >= 1) {
+                        if (moveCount > 3) {
+                            halfRed += 2;
                         }
-                        if (moveCount > 5) {
-                            reduction += 1;
-                        }
-                        if (depth >= 5 && moveCount > 8) {
-                            reduction += 1;
-                        }
-                        if (rootDepth >= 13 && !pvNode && moveCount > 10) {
-                            reduction += 1;
+                        if (depth >= 5 * ONE_PLY && moveCount > 7) {
+                            halfRed += 2;
                         }
                     }
                 }
 
                 if (pvNode) {
-                    reduction -= (!isTacticalQuiet && moveCount > 8) ? 1 : 2;
+                    halfRed -= (!isTacticalQuiet && moveCount > 8) ? 1 : 2;
                 }
 
                 if (killers.is_killer(ply, m) ||
                     (previousMove && m == counterMoves.get(board.piece_on(previousMove.to()), previousMove.to()))) {
-                    reduction -= 2;
+                    halfRed -= 2;
                 }
 
                 if (isTTMove) {
-                    reduction -= 2;
+                    halfRed -= 4;
                 }
-                int statScore = 2 * history.get(board.side_to_move(), m);
+                int statScore = moveStatScore;
+                if (contHist3ply) statScore += contHist3ply->get(movedPt, m.to());
+                halfRed -= std::clamp(statScore / 3500, -5, 5);
 
-                PieceType pt = type_of(movedPiece);
-                if (contHist1ply) {
-                    statScore += contHist1ply->get(pt, m.to());
+                // Dragon 0x140041d0d: Parent Move Stat Score modulation
+                if (ply >= 1) {
+                    int parentStat = stack[ply + 1].statScore;
+                    halfRed += std::clamp(parentStat / 7000, -2, 2);
                 }
-                if (contHist2ply) {
-                    statScore += contHist2ply->get(pt, m.to());
+
+                // Dragon 0x140041d5b: Parity Rounding (if R > 2 and odd, align to full ply)
+                if (halfRed > 2 && (halfRed & 1)) {
+                    halfRed += 1;
                 }
-                if (contHist3ply) {
-                    statScore += contHist3ply->get(pt, m.to());
-                }
-                if (contHist4ply) {
-                    statScore += contHist4ply->get(pt, m.to());
-                }
-                reduction -= std::clamp(statScore / HISTORY_LMR_DIVISOR,
-                                        -HISTORY_LMR_MAX_ADJ, HISTORY_LMR_MAX_ADJ);
+
+                reduction = std::max(0, halfRed);
 
                 if (mateThreat) {
                     reduction /= LMR_NMP_THREAT_DIVISOR;
                 }
 
                 if (inViolentSequence) {
-                    reduction = std::min(reduction, 1);
+                    reduction = std::min(reduction, ONE_PLY);
                 }
 
                 if (givesCheck) {
-                    reduction = rootNode ? 0 : std::min(reduction, 1);
+                    // Dragon 0x1400420d4: Giving check reduces LMR by -3 half-plies
+                    reduction = rootNode ? 0 : std::max(0, reduction - 3);
                 } else if (isTacticalQuiet) {
-                    if (rootNode || (opponentJustEvadedCheck && ply <= 2) || ((attacksKingZone || attacksRook || attacksQueen) && ply <= 2 && (rootDepth <= 10 || moveCount <= 4))) {
+                    if (rootNode || (opponentJustEvadedCheck && ply <= 2) || ((attacksKingZone || attacksRook || attacksQueen) && ply <= 2 && moveCount <= 4)) {
                         reduction = 0;
-                    } else if (rootDepth >= 11 && !pvNode && ply >= 2 && moveCount > 4) {
-                        reduction = std::max(0, reduction - 1);
+                    } else if (!pvNode && ply >= 2 && moveCount > 4) {
+                        reduction = std::max(0, reduction - ONE_PLY);
                     } else {
-                        reduction = opponentJustEvadedCheck ? std::min(reduction, 1) : std::max(0, reduction - 2);
+                        reduction = opponentJustEvadedCheck ? std::min(reduction, ONE_PLY) : std::max(0, reduction - 2 * ONE_PLY);
                     }
                 }
 
                 if (rootNode) {
-                    if (depth <= 10 || isTacticalQuiet || moveCount <= 2) {
+                    if (depth < 4 * ONE_PLY || isTacticalQuiet || moveCount <= 2) {
                         reduction = 0;
                     } else {
-                        reduction = std::max(1, reduction - 1);
+                        reduction = std::max(1, reduction - ONE_PLY);
                     }
                 }
 
                 if (inCheck) {
-                    reduction = std::max(0, reduction - 1);
+                    reduction = std::max(0, reduction - ONE_PLY);
                 }
 
-                reduction = std::clamp(reduction, 0, newDepth - 1);
+                reduction = std::clamp(reduction, 0, std::max(0, newDepth - 1));
             }
         }
-        else if (!rootNode && depth >= LMR_MIN_DEPTH && moveCount > LMR_CAPTURE_MIN_MOVE &&
+        else if (!rootNode && depth >= LMR_MIN_DEPTH * ONE_PLY && moveCount > LMR_CAPTURE_MIN_MOVE &&
                  isCapture && !isPromotion && !givesCheck && !isTTMove &&
                  extension <= 0 && bestScore > VALUE_MATED_IN_MAX_PLY) {
 
@@ -1915,7 +2118,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                 }
             }
 
-            reduction = LMR_CAPTURE_REDUCTION;
+            reduction = LMR_CAPTURE_REDUCTION * ONE_PLY;
             lmrApplied = true;
 
             Piece capturedPiece_lmr = board.piece_on(m.to());
@@ -1929,13 +2132,13 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                 reduction = 0;
                 lmrApplied = false;
             } else if (mp.hasMoveInfo && (mp.lastFlags & MovePicker::FLAG_SEE_GE_ZERO)) {
-                int capHistScore = captureHist.get(movedPiece, m.to(), type_of(board.piece_on(m.to()))) / 1000;
-                reduction -= std::clamp(capHistScore, -1, 1);
+                int capHistScore = captureHist.get(movedPiece, m.to(), capturedPt_lmr) / 1000;
+                reduction -= std::clamp(capHistScore, -1, 1) * ONE_PLY;
             } else if (!SEE::see_ge(board, m, 0)) {
-                reduction += 1;
+                reduction += ONE_PLY;
             } else {
-                int capHistScore = captureHist.get(movedPiece, m.to(), type_of(board.piece_on(m.to()))) / 1000;
-                reduction -= std::clamp(capHistScore, -1, 1);
+                int capHistScore = captureHist.get(movedPiece, m.to(), capturedPt_lmr) / 1000;
+                reduction -= std::clamp(capHistScore, -1, 1) * ONE_PLY;
             }
 
             if (pvNode) {
@@ -1943,7 +2146,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                 lmrApplied = false;
             }
 
-            reduction = std::clamp(reduction, 0, newDepth - 2);
+            reduction = std::clamp(reduction, 0, std::max(0, newDepth - 2));
         }
 
         if (ply + 2 < MAX_PLY + 4) {
@@ -1963,32 +2166,45 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         int score;
 
         if (moveCount == 1) {
-            score = -search(board, -beta, -alpha, newDepth, false);
+            score = -search_impl<PvNode>(board, -beta, -alpha, newDepth, false);
         } else {
             ss->inLMR = (reduction > 0);
             ss->reduction = reduction;
 
-            score = -search(board, -alpha - 1, -alpha, newDepth - reduction, rootNode ? false : true);
+            score = -search_impl<false>(board, -alpha - 1, -alpha, newDepth - reduction, rootNode ? false : true);
 
             if (score > alpha && reduction > 0) {
-                if (!isCapture) {
-                    int researchBonus = SearchParams::stat_bonus(depth) * LMR_RESEARCH_BONUS_SCALE;
-                    researchBonus = std::min(researchBonus, 1200);
-                    history.update_with_bonus(us, m, researchBonus);
-
-                    PieceType pt = type_of(movedPiece);
-                    if (contHist1ply) {
-                        const_cast<ContinuationHistoryEntry*>(contHist1ply)->update(pt, m.to(), researchBonus / 2);
-                    }
+                bool doFullDepth = true;
+                // Dragon 0x140041e1a & 0x1400435f3: Two-Stage Re-Search at depth - 5 half-plies (newDepth - 3) when R >= 8 and depth >= 10
+                if (!rootNode && reduction >= 8 && depth >= 10 && newDepth > 3) {
+                    ss->reduction = 3;
+                    score = -search_impl<false>(board, -alpha - 1, -alpha, newDepth - 3, !cutNode);
+                    doFullDepth = (score > alpha);
                 }
 
-                ss->inLMR = false;
-                ss->reduction = 0;
-                score = -search(board, -alpha - 1, -alpha, newDepth, !cutNode);
+                if (doFullDepth) {
+                    if (!isCapture) {
+                        int researchBonus = SearchParams::stat_bonus(plyDepth) * LMR_RESEARCH_BONUS_SCALE;
+                        researchBonus = std::min(researchBonus, 1200);
+                        history.update_with_bonus(us, m, researchBonus);
+
+                        PieceType pt = type_of(movedPiece);
+                        if (contHist1ply) {
+                            const_cast<ContinuationHistoryEntry*>(contHist1ply)->update(pt, m.to(), researchBonus / 2);
+                        }
+                    }
+
+                    ss->inLMR = false;
+                    ss->reduction = 0;
+                    score = -search_impl<false>(board, -alpha - 1, -alpha, newDepth, !cutNode);
+                } else {
+                    ss->inLMR = false;
+                    ss->reduction = 0;
+                }
             }
 
             if (score > alpha && (score < beta || rootNode)) {
-                score = -search(board, -beta, -alpha, newDepth, false);
+                score = -search_impl<PvNode>(board, -beta, -alpha, newDepth, false);
             }
 
             ss->inLMR = false;
@@ -2028,7 +2244,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
             captureCount++;
         }
 
-        bool isBetter = rootNode ? ((moveCount == 1) ? (score > bestScore) : (score > alpha && score > bestScore))
+        bool isBetter = rootNode ? ((moveCount == 1) ? true : (score > alpha && score > bestScore))
                                  : (score > bestScore);
 
         if (isBetter) {
@@ -2037,7 +2253,12 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
             if (score > alpha) {
                 if (ply + 1 < MAX_PLY) {
-                    pvLines[ply].update(m, pvLines[ply + 1]);
+                    if (score < beta || rootNode) {
+                        pvLines[ply].update(m, pvLines[ply + 1]);
+                    } else {
+                        pvLines[ply].moves[0] = m;
+                        pvLines[ply].length = 1;
+                    }
                 }
 
                 if (rootNode) {
@@ -2051,8 +2272,8 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                     }
                 }
                     if (score >= beta) {
-                    int statBonus = SearchParams::stat_bonus(depth);
-                    int statMalus = SearchParams::stat_malus(depth);
+                    int statBonus = SearchParams::stat_bonus(plyDepth);
+                    int statMalus = SearchParams::stat_malus(plyDepth);
 
                     if (!isCapture) {
                         killers.store(ply, m);
@@ -2066,7 +2287,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                         }
 
                         history.update_quiet_stats(board.side_to_move(), m,
-                                                   quietsSearched, quietCount - 1, depth);
+                                                   quietsSearched, quietCount - 1, plyDepth);
 
                         PieceType pt = type_of(movedPiece);
 
@@ -2090,7 +2311,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                                 PieceType qpt = type_of(qpc);
                                 Square qto = quietsSearched[i].to();
 
-                                history.update(board.side_to_move(), quietsSearched[i], depth, false);
+                                history.update(board.side_to_move(), quietsSearched[i], plyDepth, false);
 
                                 if (contHist1ply) {
                                     const_cast<ContinuationHistoryEntry*>(contHist1ply)->update(qpt, qto, -statMalus * CONT_HIST_1PLY_WEIGHT);
@@ -2111,15 +2332,15 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                         PieceType capturedPt = (captured != NO_PIECE) ? type_of(captured) :
                                                (m.is_enpassant() ? PAWN : NO_PIECE_TYPE);
                         if (capturedPt != NO_PIECE_TYPE) {
-                            captureHist.update_capture_stats(movedPiece, m.to(), capturedPt, depth, true);
+                            captureHist.update_capture_stats(movedPiece, m.to(), capturedPt, plyDepth, true);
                         }
                     }
 
                     for (int i = 0; i < captureCount; ++i) {
                         if (capturesSearched[i] != m && capturedTypes[i] != NO_PIECE_TYPE) {
-                            int penaltyDepth = depth;
+                            int penaltyDepth = plyDepth;
                             if (captureSEE[i] < 0) {
-                                penaltyDepth = depth * 2;
+                                penaltyDepth = plyDepth * 2;
                             }
 
                             captureHist.update_capture_stats(capturePieces[i],
@@ -2135,7 +2356,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
                 }
 
                 {
-                    int smallBonus = std::min(SearchParams::stat_bonus(depth) / 4, 600);
+                    int smallBonus = std::min(SearchParams::stat_bonus(plyDepth) / 4, 600);
 
                     if (!isCapture) {
                         history.update_with_bonus(board.side_to_move(), m, smallBonus);
@@ -2156,7 +2377,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
     }
 
     if (bestMove != MOVE_NONE && bestScore > -VALUE_INFINITE) {
-        int penalty = depth;
+        int penalty = plyDepth;
 
         bool bestIsCapture = !board.empty(bestMove.to()) || bestMove.is_enpassant();
 
@@ -2180,10 +2401,10 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 
         for (int i = 0; i < captureCount; ++i) {
             if (capturesSearched[i] != bestMove && capturedTypes[i] != NO_PIECE_TYPE) {
-                int penaltyDepth = depth / 2;
+                int penaltyDepth = std::max(1, plyDepth / 2);
 
                 if (captureSEE[i] < 0) {
-                    penaltyDepth = depth;
+                    penaltyDepth = plyDepth;
                 }
 
                 captureHist.update_capture_stats(capturePieces[i],
@@ -2198,7 +2419,7 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         if (inCheck) {
             return -VALUE_MATE + ply;
         } else {
-            if (ss->excludedMove != MOVE_NONE) {
+            if (ss->excludedMove != MOVE_NONE || tacticalRazor) {
                 return alpha;
             } else {
                 return 0;
@@ -2210,23 +2431,28 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
         return alpha;
     }
 
+    if constexpr (PvNode) {
+        bestScore = std::clamp(bestScore, tbMinValue, tbMaxValue);
+    }
+
     Bound bound = bestScore >= beta  ? BOUND_LOWER :
                   bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER;
 
     if (!stopped && tte) {
-        tte->save(board.key(), score_to_tt(bestScore, ply), staticEval,
-                  bound, depth, bestMove, TT.generation(), pvNode);
+        int evalToStore = isLazyEval ? VALUE_NONE : staticEval;
+        tte->save(board.key(), score_to_tt(bestScore, ply), evalToStore,
+                  bound, std::clamp(depth, 0, 254), bestMove, TT.generation(), pvNode);
     }
 
-    if (!inCheck && staticEval != VALUE_NONE && depth >= 3 &&
-        std::abs(bestScore) < VALUE_MATE_IN_MAX_PLY) {
+    if (!inCheck && !isLazyEval && staticEval != VALUE_NONE && plyDepth >= 3 &&
+        std::abs(bestScore) < VALUE_TB_WIN_IN_MAX_PLY) {
 
         int diff = bestScore - staticEval;
         diff = std::clamp(diff, -500, 500);
 
         if (bound == BOUND_EXACT ||
             (bound == BOUND_LOWER && bestScore >= beta)) {
-            corrHistory.update(us, board.pawn_key(), diff, depth);
+            corrHistory.update(us, board.pawn_key(), diff, plyDepth);
         }
     }
 
@@ -2234,6 +2460,13 @@ int Search::search(Board& board, int alpha, int beta, int depth, bool cutNode) {
 }
 
 int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recaptureSquare) {
+    return (beta - alpha > 1)
+        ? qsearch_impl<true>(board, alpha, beta, qsDepth, recaptureSquare)
+        : qsearch_impl<false>(board, alpha, beta, qsDepth, recaptureSquare);
+}
+
+template <bool PvNode>
+int Search::qsearch_impl(Board& board, int alpha, int beta, int qsDepth, Square recaptureSquare) {
     PROFILE_FUNCTION();
     ++searchStats.nodes;
 
@@ -2271,18 +2504,11 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
     bool ttHit = false;
     TTEntry* tte = TT.probe(board.key(), ttHit);
 
-    Move ttMoves[3];
-    int ttMoveCount = 0;
-    if (ttHit) {
-        TT.get_moves(board.key(), ttMoves, ttMoveCount);
-    }
-
-    Move ttMove = (ttMoveCount > 0) ? ttMoves[0] : MOVE_NONE;
+    Move ttMove = (ttHit && tte) ? tte->move() : MOVE_NONE;
 
     if (ttMove != MOVE_NONE && (!MoveGen::is_pseudo_legal(board, ttMove) || !MoveGen::is_legal(board, ttMove))) {
         ttMove = MOVE_NONE;
         ttHit = false;
-        if (ttMoveCount > 0) ttMoves[0] = MOVE_NONE;
     }
 
     // TT cutoff in qsearch
@@ -2308,12 +2534,28 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
         }
     }
 
+    constexpr bool pvNode = PvNode;
+    const int origAlpha = alpha;
+    Move bestMove = MOVE_NONE;
+    int rawEval = VALUE_NONE;
+    bool isLazyQsEval = false;
+    auto save_qs_tt = [&](int sc, Bound b, Move bm) {
+        if (!tte || stopped) return;
+        if (!ttHit || tte->depth() == 0) {
+            int evalToSave = isLazyQsEval ? VALUE_NONE : rawEval;
+            if (qsDepth >= 0 && !inCheck) {
+                tte->save(board.key(), score_to_tt(sc, ply), evalToSave, b, 0, bm, TT.generation(), pvNode);
+            } else if (!ttHit && evalToSave != VALUE_NONE) {
+                tte->save(board.key(), VALUE_NONE, evalToSave, BOUND_NONE, 0, MOVE_NONE, TT.generation(), pvNode);
+            }
+        }
+    };
     int staticEval;
     if (inCheck) {
         staticEval = -VALUE_INFINITE;
     } else {
-        int rawEval = (ttHit && tte->eval() != VALUE_NONE) ? tte->eval() : evaluate(board, alpha, beta);
-        staticEval = rawEval + corrHistory.get(board.side_to_move(), board.pawn_key());
+        rawEval = (ttHit && tte->eval() != VALUE_NONE) ? tte->eval() : evaluate(board, alpha, beta, &isLazyQsEval);
+        staticEval = rawEval + (isLazyQsEval ? 0 : corrHistory.get(board.side_to_move(), board.pawn_key()));
         if (ttHit) {
             int ttScore = score_from_tt(tte->score(), ply);
             Bound ttBound = tte->bound();
@@ -2329,17 +2571,12 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
 
     if (LIKELY(!inCheck)) {
         if (LIKELY(staticEval >= beta)) {
+            save_qs_tt(staticEval, BOUND_LOWER, MOVE_NONE);
             return staticEval;
         }
         if (staticEval > alpha) {
             alpha = staticEval;
         }
-    }
-
-    MoveList moves;
-
-    if (inCheck) {
-        MoveGen::generate_evasions(board, moves);
     }
 
     int bestScore = inCheck ? -VALUE_INFINITE : staticEval;
@@ -2352,9 +2589,8 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
     }
 
     if (inCheck) {
-        for (size_t i = 0; i < moves.size(); ++i) {
-            m = moves[i].move;
-
+        MovePicker mp(board, ttMove, history, &captureHist);
+        while ((m = mp.next_move()) != MOVE_NONE) {
             if (!MoveGen::is_legal(board, m)) {
                 continue;
             }
@@ -2364,19 +2600,30 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
             StateInfo si;
             board.do_move(m, si);
 
-            int score = -qsearch(board, -beta, -alpha, qsDepth - 1, SQ_NONE);
+            int score = -qsearch_impl<PvNode>(board, -beta, -alpha, qsDepth - 1, SQ_NONE);
 
             board.undo_move(m);
 
             if (stopped) return 0;
 
-        if (score > bestScore) {
+            if (score > bestScore) {
                 bestScore = score;
 
                 if (score > alpha) {
-                    if (ply + 1 < MAX_PLY) pvLines[ply].update(m, pvLines[ply + 1]);
+                    bestMove = m;
+                    if constexpr (PvNode) {
+                        if (ply + 1 < MAX_PLY) {
+                            if (score < beta) {
+                                pvLines[ply].update(m, pvLines[ply + 1]);
+                            } else {
+                                pvLines[ply].moves[0] = m;
+                                pvLines[ply].length = 1;
+                            }
+                        }
+                    }
 
                     if (score >= beta) {
+                        save_qs_tt(score, BOUND_LOWER, m);
                         return score;
                     }
                     alpha = score;
@@ -2402,7 +2649,7 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
             return staticEval;
         }
 
-        MovePicker mp(board, ttMoves, ttMoveCount, history, &captureHist);
+        MovePicker mp(board, ttMove, history, &captureHist);
 
         while ((m = mp.next_move()) != MOVE_NONE) {
             if (!MoveGen::is_legal(board, m)) {
@@ -2457,7 +2704,7 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
             int newQsDepth = (isRecapture && qsDepth > -4) ? qsDepth : qsDepth - 1;
             Square newRecaptureSquare = isCapture ? m.to() : SQ_NONE;
 
-            int score = -qsearch(board, -beta, -alpha, newQsDepth, newRecaptureSquare);
+            int score = -qsearch_impl<PvNode>(board, -beta, -alpha, newQsDepth, newRecaptureSquare);
 
             board.undo_move(m);
 
@@ -2467,9 +2714,20 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
                 bestScore = score;
 
                 if (score > alpha) {
-                    if (ply + 1 < MAX_PLY) pvLines[ply].update(m, pvLines[ply + 1]);
+                    bestMove = m;
+                    if constexpr (PvNode) {
+                        if (ply + 1 < MAX_PLY) {
+                            if (score < beta) {
+                                pvLines[ply].update(m, pvLines[ply + 1]);
+                            } else {
+                                pvLines[ply].moves[0] = m;
+                                pvLines[ply].length = 1;
+                            }
+                        }
+                    }
 
                     if (score >= beta) {
+                        save_qs_tt(score, BOUND_LOWER, m);
                         return score;
                     }
                     alpha = score;
@@ -2497,7 +2755,7 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
             StateInfo si;
             board.do_move(m, si);
 
-            int score = -qsearch(board, -beta, -alpha, qsDepth - 1, SQ_NONE);
+            int score = -qsearch_impl<PvNode>(board, -beta, -alpha, qsDepth - 1, SQ_NONE);
 
             board.undo_move(m);
 
@@ -2507,9 +2765,20 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
                 bestScore = score;
 
                 if (score > alpha) {
-                    if (ply + 1 < MAX_PLY) pvLines[ply].update(m, pvLines[ply + 1]);
+                    bestMove = m;
+                    if constexpr (PvNode) {
+                        if (ply + 1 < MAX_PLY) {
+                            if (score < beta) {
+                                pvLines[ply].update(m, pvLines[ply + 1]);
+                            } else {
+                                pvLines[ply].moves[0] = m;
+                                pvLines[ply].length = 1;
+                            }
+                        }
+                    }
 
                     if (score >= beta) {
+                        save_qs_tt(score, BOUND_LOWER, m);
                         return score;
                     }
                     alpha = score;
@@ -2522,6 +2791,7 @@ int Search::qsearch(Board& board, int alpha, int beta, int qsDepth, Square recap
         return -VALUE_MATE + ply;
     }
 
+    save_qs_tt(bestScore, bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER, bestMove);
     return bestScore;
 }
 
@@ -2541,12 +2811,13 @@ int Search::evaluate(const Board& board) {
     return score;
 }
 
-int Search::evaluate(const Board& board, int alpha, int beta) {
+int Search::evaluate(const Board& board, int alpha, int beta, bool* outIsLazy) {
     if (Tablebase::EndgameRules::is_known_draw(board)) {
+        if (outIsLazy) *outIsLazy = false;
         return 0;
     }
 
-    int score = Eval::evaluate(board, alpha, beta);
+    int score = Eval::evaluate(board, alpha, beta, outIsLazy);
 
     int scaleFactor = Tablebase::EndgameRules::scale_factor(board);
     if (scaleFactor != 128) {
@@ -2561,6 +2832,27 @@ void Search::report_info(Board& board, int depth, int score, const PVLine& pv, i
         return;
     }
 
+    Board verifyBoard = board;
+    StateInfo verifyStates[MAX_PLY];
+    PVLine cleanPV;
+    cleanPV.clear();
+    for (int i = 0; i < pv.length && i < MAX_PLY; ++i) {
+        Move m = pv.moves[i];
+        if (m == MOVE_NONE) break;
+        if (!MoveGen::is_legal(verifyBoard, m)) {
+            break;
+        }
+        cleanPV.moves[cleanPV.length++] = m;
+        verifyBoard.do_move(m, verifyStates[i]);
+    }
+    if (cleanPV.length == 0) {
+        return;
+    }
+
+    if (rootInTB && multiPVIdx == 1 && std::abs(score) < VALUE_MATE_IN_MAX_PLY) {
+        score = rootTbScore;
+    }
+
     auto now = std::chrono::steady_clock::now();
     U64 elapsed = static_cast<U64>(
         std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count()
@@ -2569,6 +2861,7 @@ void Search::report_info(Board& board, int depth, int score, const PVLine& pv, i
     if (elapsed == 0) elapsed = 1;
 
     U64 totalNodes = (Threads.thread_count() > 1) ? Threads.total_nodes() : searchStats.nodes;
+    U64 totalTbHits = (Threads.thread_count() > 1) ? Threads.total_tb_hits() : searchStats.tbHits;
     int maxSelDepth = (Threads.thread_count() > 1) ? std::max(searchStats.selDepth, Threads.max_sel_depth()) : searchStats.selDepth;
     U64 nps = totalNodes * 1000 / elapsed;
 
@@ -2593,23 +2886,11 @@ void Search::report_info(Board& board, int depth, int score, const PVLine& pv, i
     std::cout << " nps " << nps;
     std::cout << " time " << elapsed;
     std::cout << " hashfull " << TT.hashfull();
+    std::cout << " tbhits " << totalTbHits;
 
     std::cout << " pv";
-    Board tempBoard = board;
-    StateInfo pvStates[MAX_PLY];
-    int movesOutput = 0;
-    for (int i = 0; i < pv.length && i < MAX_PLY; ++i) {
-        Move m = pv.moves[i];
-        if (m == MOVE_NONE) break;
-
-        if (!MoveGen::is_pseudo_legal(tempBoard, m) || !MoveGen::is_legal(tempBoard, m)) {
-            break;
-        }
-
-        std::cout << " " << move_to_string(m);
-        movesOutput++;
-
-        tempBoard.do_move(m, pvStates[i]);
+    for (int i = 0; i < cleanPV.length; ++i) {
+        std::cout << " " << move_to_string(cleanPV.moves[i]);
     }
 
     std::cout << std::endl;
@@ -2626,7 +2907,7 @@ void Search::report_info(Board& board, int depth, int score, const PVLine& pv, i
         info.nps = nps;
         info.hashfull = TT.hashfull();
         info.multiPVIdx = multiPVIdx;
-        info.pv = pv;
+        info.pv = cleanPV;
         infoCallback(info);
     }
 }

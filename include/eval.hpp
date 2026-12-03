@@ -384,7 +384,37 @@ private:
 
 extern thread_local PawnTable pawnTable;
 
-int evaluate(const Board& board, int alpha, int beta);
+struct alignas(16) MaterialEntry {
+    Key key;
+    S32 matScore;
+    U8  gamePhase;
+    U8  isKnownDraw;
+    U8  valid;
+    U8  pad;
+
+    bool match(Key k) const { return valid != 0 && key == k; }
+};
+
+class MaterialTable {
+public:
+    static constexpr int SIZE = 4096;
+    static constexpr int MASK = SIZE - 1;
+
+    void clear() {
+        std::memset(table, 0, sizeof(table));
+    }
+
+    MaterialEntry* probe(Key key) {
+        return &table[key & MASK];
+    }
+
+private:
+    MaterialEntry table[SIZE];
+};
+
+extern thread_local MaterialTable materialTable;
+
+int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy = nullptr);
 int evaluate(const Board& board);
 int material_balance(const Board& board);
 void print_eval(const Board& board);

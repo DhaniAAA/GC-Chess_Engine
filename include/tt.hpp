@@ -36,24 +36,55 @@ struct alignas(16) TTEntry {
     U8 generation() const { return genBound8 >> 2; }
 
     void save(Key k, int s, int e, Bound b, int d, Move m, U8 gen, bool pv = false) {
-        U16 k16 = static_cast<U16>(k >> 48);
-        U32 k32 = static_cast<U32>(k >> 16);
+        U32 payload1 = (static_cast<U32>(static_cast<U16>(s)) << 16) | static_cast<U32>(m.raw());
+        U32 payload2 = static_cast<U32>(static_cast<U16>(e)) |
+                       (static_cast<U32>(static_cast<U8>(d)) << 16) |
+                       (static_cast<U32>(static_cast<U8>(gen | b)) << 24);
+        U64 payload64 = (static_cast<U64>(payload2) << 32) | payload1;
+        U64 xorKey = k ^ payload64;
+        U16 k16 = static_cast<U16>(xorKey >> 48);
+        U32 k32 = static_cast<U32>(xorKey >> 16);
 
-        if (m || key16 != k16 || key32 != k32) {
+        bool samePos = (verify_key(k));
+        if (m || !samePos) {
             move16 = m.raw();
         }
-        if (b == BOUND_EXACT || key16 != k16 || key32 != k32 || d + 4 > depth8) {
-            key16 = k16;
-            key32 = k32;
+        if (b == BOUND_EXACT || !samePos || d + 8 > depth8) {
             score16 = static_cast<S16>(s);
             eval16 = static_cast<S16>(e);
             depth8 = static_cast<U8>(d);
             genBound8 = static_cast<U8>(gen | b);
             isPv8 = pv ? 1 : 0;
+            U32 curP1 = (static_cast<U32>(static_cast<U16>(score16)) << 16) | static_cast<U32>(move16);
+            U32 curP2 = static_cast<U32>(static_cast<U16>(eval16)) |
+                        (static_cast<U32>(depth8) << 16) |
+                        (static_cast<U32>(genBound8) << 24);
+            U64 curXor = k ^ ((static_cast<U64>(curP2) << 32) | curP1);
+            key16 = static_cast<U16>(curXor >> 48);
+            key32 = static_cast<U32>(curXor >> 16);
         }
         else if (pv) {
             isPv8 = 1;
+            U32 curP1 = (static_cast<U32>(static_cast<U16>(score16)) << 16) | static_cast<U32>(move16);
+            U32 curP2 = static_cast<U32>(static_cast<U16>(eval16)) |
+                        (static_cast<U32>(depth8) << 16) |
+                        (static_cast<U32>(genBound8) << 24);
+            U64 curXor = k ^ ((static_cast<U64>(curP2) << 32) | curP1);
+            key16 = static_cast<U16>(curXor >> 48);
+            key32 = static_cast<U32>(curXor >> 16);
         }
+        (void)k16;
+        (void)k32;
+    }
+
+    bool verify_key(Key k) const {
+        if (key16 == 0 && key32 == 0) return false;
+        U32 curP1 = (static_cast<U32>(static_cast<U16>(score16)) << 16) | static_cast<U32>(move16);
+        U32 curP2 = static_cast<U32>(static_cast<U16>(eval16)) |
+                    (static_cast<U32>(depth8) << 16) |
+                    (static_cast<U32>(genBound8) << 24);
+        U64 curXor = k ^ ((static_cast<U64>(curP2) << 32) | curP1);
+        return key16 == static_cast<U16>(curXor >> 48) && key32 == static_cast<U32>(curXor >> 16);
     }
 };
 
@@ -86,7 +117,6 @@ public:
     void new_search() { generation8 += 4; }
 
     TTEntry* probe(Key key, bool& found);
-    void get_moves(Key key, Move* moves, int& count);
     int hashfull() const;
     U8 generation() const { return generation8; }
 
@@ -107,30 +137,32 @@ constexpr int VALUE_MATED_IN_MAX_PLY = -VALUE_MATE_IN_MAX_PLY;
 
 constexpr int VALUE_TB_WIN = VALUE_MATE_IN_MAX_PLY - 1;
 constexpr int VALUE_TB_LOSS = -VALUE_TB_WIN;
+constexpr int VALUE_TB_WIN_IN_MAX_PLY = VALUE_TB_WIN - 128;
+constexpr int VALUE_TB_LOSS_IN_MAX_PLY = -VALUE_TB_WIN_IN_MAX_PLY;
 constexpr int VALUE_NONE = 32001;
 constexpr int VALUE_INFINITE = 32002;
 
 inline int score_to_tt(int score, int ply) {
-    if (score == VALUE_NONE || score >= VALUE_INFINITE) {
+    if (score == VALUE_NONE || score >= VALUE_INFINITE || score <= -VALUE_INFINITE) {
         return score;
     }
-    if (score >= VALUE_MATE_IN_MAX_PLY) {
+    if (score >= VALUE_TB_WIN_IN_MAX_PLY) {
         return score + ply;
     }
-    if (score <= VALUE_MATED_IN_MAX_PLY) {
+    if (score <= VALUE_TB_LOSS_IN_MAX_PLY) {
         return score - ply;
     }
     return score;
 }
 
 inline int score_from_tt(int score, int ply) {
-    if (score == VALUE_NONE || score >= VALUE_INFINITE) {
+    if (score == VALUE_NONE || score >= VALUE_INFINITE || score <= -VALUE_INFINITE) {
         return score;
     }
-    if (score >= VALUE_MATE_IN_MAX_PLY) {
+    if (score >= VALUE_TB_WIN_IN_MAX_PLY) {
         return score - ply;
     }
-    if (score <= VALUE_MATED_IN_MAX_PLY) {
+    if (score <= VALUE_TB_LOSS_IN_MAX_PLY) {
         return score + ply;
     }
     return score;

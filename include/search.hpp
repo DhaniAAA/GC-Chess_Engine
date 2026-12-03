@@ -97,6 +97,7 @@ struct SearchStack {
     bool inLMR;
     int reduction;
     int cutoffCnt;
+    int statScore;
     ContinuationHistoryEntry* contHistory;
 };
 
@@ -217,14 +218,20 @@ public:
     void clear_history();
 
     int evaluate(const Board& board);
-    int evaluate(const Board& board, int alpha, int beta);
+    int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy = nullptr);
 
 private:
     void iterative_deepening(Board& board);
 
     int search(Board& board, int alpha, int beta, int depth, bool cutNode);
 
+    template <bool PvNode>
+    int search_impl(Board& board, int alpha, int beta, int depth, bool cutNode);
+
     int qsearch(Board& board, int alpha, int beta, int qsDepth = 0, Square recaptureSquare = SQ_NONE);
+
+    template <bool PvNode>
+    int qsearch_impl(Board& board, int alpha, int beta, int qsDepth = 0, Square recaptureSquare = SQ_NONE);
 
     void init_time_management(Color us);
     void check_time();
@@ -246,6 +253,8 @@ private:
     std::atomic<bool> isPondering;
     bool standalone = false;
     bool silentMode = false;
+    bool rootInTB = false;
+    int rootTbScore = 0;
     int threadId = 0;
     int completedDepth = 0;
     SearchLimits limits;
@@ -287,5 +296,7 @@ private:
 };
 
 extern Search Searcher;
+void init_lmr_table();
+void init_selectivity_table();
 
 #endif // SEARCH_HPP

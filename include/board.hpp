@@ -7,6 +7,7 @@
 #include "zobrist.hpp"
 #include "move.hpp"
 #include "nnue.hpp"
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -26,10 +27,13 @@ struct StateInfo {
     Bitboard checkSquares[PIECE_TYPE_NB];
     int repetition;
 
-    NNUE::Accumulator accumulator;
+    // Lazy NNUE accumulator state (fields from accComputed onward are skipped in do_move memcpy)
     bool accComputed;
-
+    bool nnueCached;
+    int32_t nnueScore;
+    NNUE::DirtyPiece dirty;
     StateInfo* previous;
+    NNUE::Accumulator accumulator;
 };
 
 class Board {
@@ -87,6 +91,12 @@ public:
     NNUE::Accumulator& accumulator() { return st->accumulator; }
     bool is_accumulator_computed() const { return st->accComputed; }
     void refresh_accumulator();
+    bool is_nnue_cached() const { return st->nnueCached; }
+    int32_t cached_nnue_score() const { return st->nnueScore; }
+    void set_nnue_cache(int32_t score) const {
+        st->nnueScore = score;
+        st->nnueCached = true;
+    }
 
     bool is_draw(int ply) const;
     bool has_repeated() const;

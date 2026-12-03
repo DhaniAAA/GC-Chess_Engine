@@ -58,10 +58,6 @@ public:
     static int evaluate(const Board& board, Move m);
 
     static bool see_ge(const Board& board, Move m, int threshold = 0);
-
-private:
-    static PieceType min_attacker(const Board& board, Color side, Square sq,
-                                  Bitboard occupied, Bitboard& attackers);
 };
 
 // ============================================================================
@@ -510,6 +506,12 @@ enum MovePickStage {
     STAGE_BAD_CAPTURES,
     STAGE_DONE,
 
+    STAGE_EVASION_TT_MOVE,
+    STAGE_GENERATE_EVASIONS,
+    STAGE_EVASIONS,
+    STAGE_EVASION_BAD_CAPTURES,
+    STAGE_EVASION_DONE,
+
     STAGE_QS_TT_MOVE,
     STAGE_QS_GENERATE_CAPTURES,
     STAGE_QS_CAPTURES,
@@ -526,7 +528,7 @@ public:
     static constexpr uint8_t FLAG_ATTACKS_KING_ZONE = 2;
     static constexpr uint8_t FLAG_SEE_GE_ZERO       = 4;
 
-    MovePicker(const Board& b, const Move* ttMoves, int ttMoveCount, int ply,
+    MovePicker(const Board& b, Move ttm, int ply,
                const KillerTable& kt, const CounterMoveTable& cm,
                const HistoryTable& ht, Move prevMove,
                const ContinuationHistoryEntry* contHist1 = nullptr,
@@ -535,12 +537,19 @@ public:
                const ContinuationHistoryEntry* contHist3 = nullptr,
                const ContinuationHistoryEntry* contHist4 = nullptr);
 
-    MovePicker(const Board& b, const Move* ttMoves, int ttMoveCount, const HistoryTable& ht);
+    MovePicker(const Board& b, Move ttm, const HistoryTable& ht);
 
-    MovePicker(const Board& b, const Move* ttMoves, int ttMoveCount, const HistoryTable& ht,
+    MovePicker(const Board& b, Move ttm, const HistoryTable& ht,
                const CaptureHistory* captHist);
 
     Move next_move();
+    void enable_tactical_only(bool shallow = false) {
+        tacticalOnly = true;
+        tacticalShallow = shallow;
+    }
+    void skip_quiets() {
+        skipQuiets = true;
+    }
 
 private:
     const Board& board;
@@ -553,9 +562,8 @@ private:
     const ContinuationHistoryEntry* contHist4ply;
     const CaptureHistory* captureHist;
 
-    Move ttMoves[3];
-    int ttMoveCount;
-    int ttMoveIdx;
+    Move ttMove;
+    bool ttMoveTried;
 
     Move killer1, killer2;
     Move counterMove;
@@ -572,12 +580,16 @@ private:
     int quietCheckCount;
 
     int currentIdx;
+    int sortedQuietEnd;
     int equalCaptureIdx;
     int quietCheckIdx;
     int badCaptureIdx;
     int ply;
 
     MovePickStage stage;
+    bool tacticalOnly;
+    bool tacticalShallow;
+    bool skipQuiets;
 
 public:
     // Info for the move most recently returned by next_move():
@@ -591,11 +603,14 @@ public:
     bool seeZeroInfo;
     uint8_t lastFlags;
 
+    void score_single_capture(int idx, Bitboard enemyKingZone);
     void score_captures();
     void score_quiets();
+    void score_evasions();
     void score_quiet_checks();
+    int insertion_sort_above(int minScore);
     Move pick_best();
-    bool is_tt_move(Move m) const;
+    bool is_tt_move(Move m) const { return m == ttMove; }
     bool is_quiet_check(Move m) const;
 };
 

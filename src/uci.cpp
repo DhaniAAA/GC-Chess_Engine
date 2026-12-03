@@ -95,13 +95,19 @@ void UCIHandler::cmd_uci() {
     std::cout << "option name Table Memory type spin default 64 min 1 max 1024" << std::endl;
     std::cout << "option name Threads type spin default 1 min 1 max 128" << std::endl;
     std::cout << "option name MultiPV type spin default 1 min 1 max 500" << std::endl;
-    std::cout << "option name Ponder type check default true" << std::endl;
+    std::cout << "option name Ponder type check default false" << std::endl;
     std::cout << "option name Move Overhead type spin default 50 min 0 max 1000" << std::endl;
     std::cout << "option name UseNNUE type check default true" << std::endl;
     std::cout << "option name EvalFile type string default gc.nnue" << std::endl;
+    std::cout << "option name Selectivity type spin default " << options.selectivity << " min 10 max 250" << std::endl;
+    std::cout << "option name Reduction type spin default " << options.reduction << " min -100 max 100" << std::endl;
+    std::cout << "option name NNUE_Scale type spin default " << options.nnueScale << " min 0 max 150" << std::endl;
     std::cout << "option name OwnBook type check default true" << std::endl;
     std::cout << "option name Book File type string default book.bin" << std::endl;
     std::cout << "option name SyzygyPath type string default <empty>" << std::endl;
+    std::cout << "option name SyzygyProbeDepth type spin default 1 min 1 max 100" << std::endl;
+    std::cout << "option name Syzygy50MoveRule type check default true" << std::endl;
+    std::cout << "option name SyzygyProbeLimit type spin default 7 min 0 max 7" << std::endl;
 
     std::cout << "option name Contempt type spin default 20 min -100 max 100" << std::endl;
     std::cout << "option name Dynamic Contempt type check default true" << std::endl;
@@ -415,6 +421,15 @@ void UCIHandler::cmd_setoption(std::istringstream& is) {
     } else if (name == "Threads") {
         options.threads = std::stoi(value);
         Threads.set_thread_count(options.threads);
+        init_selectivity_table();
+    } else if (name == "Selectivity") {
+        options.selectivity = std::clamp(std::stoi(value), 10, 250);
+        init_selectivity_table();
+    } else if (name == "Reduction") {
+        options.reduction = std::clamp(std::stoi(value), -100, 100);
+        init_lmr_table();
+    } else if (name == "NNUE_Scale") {
+        options.nnueScale = std::clamp(std::stoi(value), 0, 150);
     } else if (name == "MultiPV") {
         options.multiPV = std::stoi(value);
     } else if (name == "Ponder") {
@@ -427,6 +442,12 @@ void UCIHandler::cmd_setoption(std::istringstream& is) {
     } else if (name == "SyzygyPath") {
         options.syzygyPath = value;
         Tablebase::TB.init(value);
+    } else if (name == "SyzygyProbeDepth") {
+        options.syzygyProbeDepth = std::clamp(std::stoi(value), 1, 100);
+    } else if (name == "Syzygy50MoveRule") {
+        options.syzygy50MoveRule = (value == "true");
+    } else if (name == "SyzygyProbeLimit") {
+        options.syzygyProbeLimit = std::clamp(std::stoi(value), 0, 7);
     } else if (name == "UseNNUE") {
         options.useNNUE = (value == "true");
     } else if (name == "EvalFile") {
@@ -567,7 +588,11 @@ void UCIHandler::cmd_d() {
 void UCIHandler::cmd_eval() {
     int finalEval = Eval::evaluate(board);
     if (options.useNNUE && NNUE::is_loaded() && NNUE::network_version() >= 5) {
-        std::cout << "Evaluation Method: 100% Pure GCNNUE05 (RelGeo Dual-Stream + DrawGate)" << std::endl;
+        if (NNUE::network_version() >= 6) {
+            std::cout << "Evaluation Method: 100% Pure GCNNUE06 (RelGeo Dual-Stream + Sparse Top-2 MoE + DrawGate)" << std::endl;
+        } else {
+            std::cout << "Evaluation Method: 100% Pure GCNNUE05 (RelGeo Dual-Stream + DrawGate)" << std::endl;
+        }
         std::cout << "NNUE Model File  : " << options.evalFile << std::endl;
         if (!board.is_accumulator_computed()) {
             const_cast<Board&>(board).refresh_accumulator();

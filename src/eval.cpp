@@ -8,6 +8,7 @@
 namespace Eval {
 
 thread_local PawnTable pawnTable;
+thread_local MaterialTable materialTable;
 
 Square flip_square(Square sq) {
     return Square(sq ^ 56);
@@ -1269,58 +1270,143 @@ int evaluate_hce(const Board& board, EvalContext& ctx, int phase) {
     return (board.side_to_move() == WHITE ? finalScore : -finalScore) + TEMPO;
 }
 
-int evaluate(const Board& board, int alpha, int beta) {
-    (void)alpha;
-    (void)beta;
-    PROFILE_SCOPE("Eval::evaluate");
+static inline const MaterialEntry* probe_material(const Board& board) {
+    Key matKey = board.material_key();
+    MaterialEntry* me = materialTable.probe(matKey);
+    if (!me->match(matKey)) {
+        me->key = matKey;
+        me->matScore = static_cast<S32>(material_balance(board));
+        me->gamePhase = static_cast<U8>(compute_phase(board));
+        me->isKnownDraw = Tablebase::EndgameRules::is_known_draw(board) ? 1 : 0;
+        me->valid = 1;
+    }
+    return me;
+}
 
-    // 100% Pure NNUE (GCNNUE05): RelGeo + DrawGate handle endgames & rule50 internally
+static inline int eval_fast_classical(const Board& board, const MaterialEntry* me) {
+    EvalScore psqt = board.psqt_score(WHITE) - board.psqt_score(BLACK);
+    constexpr Bitboard LightSquares = 0x5555555555555555ULL;
+    constexpr Bitboard DarkSquares  = 0xAAAAAAAAAAAAAAAAULL;
+    Bitboard wBishops = board.pieces(WHITE, BISHOP);
+    Bitboard bBishops = board.pieces(BLACK, BISHOP);
+    if ((wBishops & LightSquares) && (wBishops & DarkSquares)) {
+        psqt += BishopPairBonus;
+    }
+    if ((bBishops & LightSquares) && (bBishops & DarkSquares)) {
+        psqt -= BishopPairBonus;
+    }
+    int tapered = (psqt.mg * me->gamePhase + psqt.eg * (TotalPhase - me->gamePhase)) / TotalPhase;
+    return ((board.side_to_move() == WHITE) ? tapered : -tapered) + 12;
+}
+
+static inline int eval_hybrid_classical_delta(const Board& board, int phase) {
+    Key pawnKey = board.pawn_key();
+    PawnEntry* pawnEntry = pawnTable.probe(pawnKey);
+    EvalScore pawnScore;
+    if (pawnEntry->match(pawnKey)) {
+        pawnScore = pawnEntry->score;
+    } else {
+        Bitboard wPassed = 0, bPassed = 0, wHanging = 0, bHanging = 0;
+        pawnScore += eval_pawn_structure(board, WHITE, wPassed, wHanging);
+        pawnScore -= eval_pawn_structure(board, BLACK, bPassed, bHanging);
+        pawnEntry->key = pawnKey;
+        pawnEntry->score = pawnScore;
+        pawnEntry->passedPawns[WHITE] = wPassed;
+        pawnEntry->passedPawns[BLACK] = bPassed;
+        pawnEntry->hangingPawns[WHITE] = wHanging;
+        pawnEntry->hangingPawns[BLACK] = bHanging;
+    }
+    EvalScore imb = eval_material_imbalance(board, WHITE) - eval_material_imbalance(board, BLACK);
+    EvalScore total = pawnScore + imb;
+    int tapered = (total.mg * phase + total.eg * (TotalPhase - phase)) / TotalPhase;
+    return (board.side_to_move() == WHITE) ? tapered : -tapered;
+}
+
+int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy) {
+    PROFILE_SCOPE("Eval::evaluate");
+    if (outIsLazy) *outIsLazy = false;
+    constexpr int EVAL_CLAMP = 25000;
+    const MaterialEntry* me = probe_material(board);
+
+    // 100% Pure / Hybrid NNUE (GCNNUE05): RelGeo + DrawGate handle endgames & rule50 internally
     if (UCI::options.useNNUE && NNUE::is_loaded() && NNUE::network_version() >= 5) {
-        if (!board.is_accumulator_computed()) {
-            const_cast<Board&>(board).refresh_accumulator();
+        if (!board.is_nnue_cached() && alpha > -20000 && beta < 20000 && me->gamePhase >= 7) {
+            int stmFast = eval_fast_classical(board, me);
+            // Dragon Lazy Eval Gate (0x140004590): |fast_eval| > 500 cp AND outside [alpha + 50, beta - 50]
+            constexpr int LAZY_THRESHOLD = 500;
+            constexpr int LAZY_WINDOW_MARGIN = 50;
+            if (std::abs(stmFast) > LAZY_THRESHOLD &&
+                (stmFast < alpha + LAZY_WINDOW_MARGIN || stmFast > beta - LAZY_WINDOW_MARGIN)) {
+                if (outIsLazy) *outIsLazy = true;
+                return std::clamp(stmFast, -EVAL_CLAMP, EVAL_CLAMP);
+            }
+        }
+        int nnueRaw = 0;
+        if (board.is_nnue_cached()) {
+            nnueRaw = board.cached_nnue_score();
+        } else {
+            if (!board.is_accumulator_computed()) {
+                const_cast<Board&>(board).refresh_accumulator();
+            }
+            nnueRaw = NNUE::evaluate(board, board.accumulator());
+            board.set_nnue_cache(nnueRaw);
+        }
+        int scalePct = UCI::options.nnueScale;
+        int score = (scalePct == 100) ? nnueRaw : (nnueRaw * scalePct) / 100;
+        if (scalePct < 100) {
+            int classicalDelta = eval_hybrid_classical_delta(board, me->gamePhase);
+            score += (classicalDelta * (100 - scalePct)) / 100;
         }
         constexpr int TEMPO = 12;
-        return NNUE::evaluate(board, board.accumulator()) + TEMPO;
+        return std::clamp(score + TEMPO, -EVAL_CLAMP, EVAL_CLAMP);
     }
 
-    if (Tablebase::EndgameRules::is_known_draw(board)) {
+    if (me->isKnownDraw) {
         return 0;
     }
 
     int kpkScore = 0;
     if (Tablebase::EndgameRules::eval_kpk(board, kpkScore)) {
-        return kpkScore;
+        return std::clamp(kpkScore, -EVAL_CLAMP, EVAL_CLAMP);
     }
 
     // Bare King Endgame Mop-Up Fallback (KQK, KRK, KBNK, etc. without Syzygy)
     if (is_bare_king_endgame(board)) {
         EvalContext ctx;
-        int phase = compute_phase(board);
-        return evaluate_hce(board, ctx, phase);
+        return std::clamp(evaluate_hce(board, ctx, me->gamePhase), -EVAL_CLAMP, EVAL_CLAMP);
     }
 
     // Primary Evaluation: Pure Perspective NNUE (with top-engine 50-move & OCB scaling)
     if (UCI::options.useNNUE && NNUE::is_loaded()) {
-        if (!board.is_accumulator_computed()) {
-            const_cast<Board&>(board).refresh_accumulator();
+        int score = 0;
+        if (board.is_nnue_cached()) {
+            score = board.cached_nnue_score();
+        } else {
+            if (!board.is_accumulator_computed()) {
+                const_cast<Board&>(board).refresh_accumulator();
+            }
+            score = NNUE::evaluate(board, board.accumulator());
+            board.set_nnue_cache(score);
         }
-        int score = NNUE::evaluate(board, board.accumulator());
+        int scalePct = UCI::options.nnueScale;
+        if (scalePct != 100) {
+            score = (score * scalePct) / 100 + (eval_hybrid_classical_delta(board, me->gamePhase) * (100 - scalePct)) / 100;
+        }
         int scale = Tablebase::EndgameRules::scale_factor(board);
         if (scale != 128) {
             score = (score * scale) / 128;
         }
         constexpr int TEMPO = 12;
-        return score + TEMPO;
+        return std::clamp(score + TEMPO, -EVAL_CLAMP, EVAL_CLAMP);
     }
 
     // Fallback HCE (when UseNNUE is disabled or weights not loaded)
     EvalContext ctx;
-    int phase = compute_phase(board);
-    return evaluate_hce(board, ctx, phase);
+    return std::clamp(evaluate_hce(board, ctx, me->gamePhase), -EVAL_CLAMP, EVAL_CLAMP);
 }
 
 int evaluate(const Board& board) {
-    return evaluate(board, -30000, 30000);
+    return evaluate(board, -30000, 30000, nullptr);
 }
 
 int material_balance(const Board& board) {

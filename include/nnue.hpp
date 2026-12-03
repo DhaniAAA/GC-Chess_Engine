@@ -26,10 +26,16 @@ constexpr int RELGEO_HIDDEN = 128;
 constexpr int MLP_INPUT_SIZE = OUTPUT_INPUT_SIZE + RELGEO_HIDDEN; // 1152
 constexpr int MLP_HIDDEN = 32;
 
+// GCNNUE06 (Sparse Top-2 MoE in Fusion Layer)
+constexpr int QR = 64;
+constexpr int NUM_EXPERTS = 8;
+constexpr int ROUTER_INPUT_SIZE = 64;
+
 constexpr size_t EXPECTED_FILE_SIZE_V2 = 789516;
 constexpr size_t EXPECTED_FILE_SIZE_V3 = 803880;
 constexpr size_t EXPECTED_FILE_SIZE_V4 = 803880;
 constexpr size_t EXPECTED_FILE_SIZE_V5 = 1512664;
+constexpr size_t EXPECTED_FILE_SIZE_V6 = 1772224;
 constexpr size_t EXPECTED_FILE_SIZE = EXPECTED_FILE_SIZE_V4;
 
 int network_version();
@@ -41,6 +47,15 @@ inline int output_bucket(int pieceCount) {
 
 struct alignas(32) Accumulator {
     alignas(32) int16_t v[2][HIDDEN_SIZE];
+};
+
+struct DirtyPiece {
+    uint8_t addCount;
+    uint8_t remCount;
+    int16_t addW[2];
+    int16_t addB[2];
+    int16_t remW[2];
+    int16_t remB[2];
 };
 
 // Feature indexing matching PROJECT.md interface contract:
@@ -72,10 +87,21 @@ alignas(32) extern int16_t mlpOutVWeights[OUTPUT_BUCKETS][MLP_HIDDEN];
 alignas(32) extern int16_t mlpOutDWeights[OUTPUT_BUCKETS][MLP_HIDDEN];
 extern int32_t outDBiases[OUTPUT_BUCKETS];
 
+// GCNNUE06 weights (Tiny Router + 8 Sparse Top-2 Fusion Experts)
+alignas(32) extern int8_t  routerWeights[NUM_EXPERTS][ROUTER_INPUT_SIZE];
+alignas(32) extern int32_t routerBiases[NUM_EXPERTS];
+alignas(32) extern int8_t  moeMlp1Weights[NUM_EXPERTS][MLP_HIDDEN][MLP_INPUT_SIZE];
+alignas(32) extern int32_t moeMlp1Biases[NUM_EXPERTS][MLP_HIDDEN];
+alignas(32) extern int16_t moeOutVWeights[NUM_EXPERTS][MLP_HIDDEN];
+alignas(32) extern int32_t moeOutVBiases[NUM_EXPERTS];
+alignas(32) extern int16_t moeOutDWeights[NUM_EXPERTS][MLP_HIDDEN];
+alignas(32) extern int32_t moeOutDBiases[NUM_EXPERTS];
+
 // Extracts canonical STM-oriented sparse RelGeo indices (max 49 active features)
 void extract_relgeo_features(const Board& board, int* outIndices, int& outCount);
 
 void init();
+bool load_embedded_eval();
 bool load_eval_file(const std::string& path);
 bool is_loaded();
 
@@ -100,6 +126,11 @@ void update_accumulator(const Accumulator& prev, Accumulator& curr,
 void update_accumulator(const Accumulator& prev, Accumulator& curr,
                         const int addedFeatures[], int addedCount,
                         const int removedFeatures[], int removedCount);
+
+// Single-pass copy + delta apply (avoids extra memcpy + read-modify-write)
+void apply_delta_copy(const Accumulator& prev, Accumulator& curr,
+                      const int16_t addW[], const int16_t addB[], int addCount,
+                      const int16_t remW[], const int16_t remB[], int remCount);
 
 // 4. Piece-based delta helpers
 void add_piece(Accumulator& acc, Piece pc, Square sq);

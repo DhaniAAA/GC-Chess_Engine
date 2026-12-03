@@ -5,6 +5,7 @@
 #include "move.hpp"
 #include "tt.hpp"
 #include <string>
+#include <vector>
 
 namespace Tablebase {
 
@@ -19,77 +20,56 @@ enum WDLScore {
 
 struct TablebaseConfig {
     std::string path;
-    int maxPieces = 6;
+    int maxPieces = 7;
     bool probeAtRoot = true;
     bool probeInSearch = true;
 };
 
 class Tablebases {
 public:
-    Tablebases() : initialized(false), maxPieces(0) {}
+    Tablebases() : initialized(false), fathomLoaded(false), maxPieces(0) {}
+    ~Tablebases();
 
-    bool init(const std::string& path) {
-        tbPath = path;
-
-        if (!path.empty()) {
-            initialized = true;
-            maxPieces = 6;
-            return true;
-        }
-
-        return false;
-    }
+    bool init(const std::string& path);
+    void release();
 
     bool is_initialized() const { return initialized; }
 
     int max_pieces() const { return maxPieces; }
 
-    bool can_probe(const Board& board) const {
-        if (!initialized) return false;
-
-        int pieceCount = popcount(board.pieces());
-        if (pieceCount > maxPieces) return false;
-
+    bool can_probe(const Board& board, int probeLimit = 7) const {
+        if (!initialized || maxPieces <= 0) return false;
         if (board.castling_rights() != NO_CASTLING) return false;
 
-        return true;
+        int pieceCount = popcount(board.pieces());
+        return pieceCount <= std::min(maxPieces, probeLimit);
     }
 
-    WDLScore probe_wdl(const Board& board) const {
-        if (!can_probe(board)) return WDL_NONE;
-        (void)board;
-        return WDL_NONE;
-    }
+    WDLScore probe_wdl(const Board& board, bool useRule50 = true) const;
+    int probe_dtz(const Board& board, Move& bestMove, bool useRule50 = true) const;
+    bool probe_root_moves(const Board& board, std::vector<Move>& filteredMoves,
+                          int& outTbScore, bool useRule50 = true) const;
 
-    int probe_dtz(const Board& board, Move& bestMove) const {
-        if (!can_probe(board)) {
-            bestMove = MOVE_NONE;
-            return 0;
-        }
-
-        (void)board;
-        bestMove = MOVE_NONE;
-        return 0;
-    }
-    Move probe_root(const Board& board) const {
+    Move probe_root(const Board& board, bool useRule50 = true) const {
         Move bestMove = MOVE_NONE;
-        probe_dtz(board, bestMove);
+        probe_dtz(board, bestMove, useRule50);
         return bestMove;
     }
 
     static int wdl_to_score(WDLScore wdl, int ply) {
         switch (wdl) {
-            case WDL_WIN:         return VALUE_MATE - ply - 100;
-            case WDL_CURSED_WIN:  return 1;
-            case WDL_DRAW:        return 0;
-            case WDL_BLESSED_LOSS: return -1;
-            case WDL_LOSS:        return -(VALUE_MATE - ply - 100);
-            default:              return 0;
+            case WDL_WIN:          return VALUE_TB_WIN - ply;
+            case WDL_CURSED_WIN:   return 2;
+            case WDL_DRAW:         return 0;
+            case WDL_BLESSED_LOSS: return -2;
+            case WDL_LOSS:         return VALUE_TB_LOSS + ply;
+            default:               return 0;
         }
     }
 
 private:
     bool initialized;
+    bool fathomLoaded;
     int maxPieces;
     std::string tbPath;
 };
