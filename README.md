@@ -10,14 +10,14 @@
 
 [![Language](https://img.shields.io/badge/Language-C%2B%2B17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](Makefile)
 [![NNUE](https://img.shields.io/badge/NNUE-GCNNUE07_HalfKA-38bdf8?style=for-the-badge)](include/nnue.hpp)
-[![Strength](https://img.shields.io/badge/Gauntlet_Elo-2701_%C2%B1_129-10b981?style=for-the-badge)](#gauntlet--benchmarks)
+[![Strength](https://img.shields.io/badge/Estimated_Elo-2701_%C2%B1_129-10b981?style=for-the-badge)](#estimated-elo)
 [![Trainer](https://img.shields.io/badge/Trainer-CUDA_FP16_(1.56M_pos%2Fs)-f59e0b?style=for-the-badge&logo=nvidia&logoColor=white)](tuner/train_nnue.py)
 [![Protocol](https://img.shields.io/badge/Protocol-UCI-8b5cf6?style=for-the-badge)](src/uci.cpp)
 [![License](https://img.shields.io/badge/License-Open_Source-64748b?style=for-the-badge)](#author--license)
 
 **A C++17 Bitboard Chess Engine powered by `GCNNUE07` King-Bucket HalfKA NNUE, FinnyTable accumulator caching, Pairwise SCReLU, tactical leaf skip-features, and DrawGate endgame calibration.**
 
-[Architecture](#-gcnnue07-nnue-architecture) • [Search & Eval](#-search--evaluation) • [GPU Training](#-gpu-training--datagen-pipeline) • [Gauntlet & Benchmarks](#-gauntlet--benchmarks) • [Build & Usage](#-build--usage) • [UCI Options](#-uci-options)
+[Architecture](#-gcnnue07-nnue-architecture) • [Search & Eval](#-search--evaluation) • [GPU Training](#-gpu-training--datagen-pipeline) • [Estimated Elo](#-estimated-elo) • [Build & Usage](#-build--usage) • [UCI Options](#-uci-options)
 
 </div>
 
@@ -82,27 +82,9 @@
 
 ---
 
-## 🏆 Gauntlet & Benchmarks
+## 🏆 Estimated Elo
 
-### Gauntlet Tournament Results (`.\run_gauntlet.bat`)
-Conditions: **60 games** total (**10 games** per opponent, alternating colors) · Time Control **`5+0.1`** · Hash **`64 MB`** · **`1 thread`** · Opening Book **`book/openings.epd`** · Concurrency **`4`**.
-
-| Opponent | Score (W - D - L) | Win % | Notes |
-| :--- | :---: | :---: | :--- |
-| `wahoo_v4.0.0-Elo-2982` | **7 - 2 - 1** *(7 wins, 1 loss, 2 draws)* | **80.0%** | Match Perf Elo: **3223** |
-| `senpai_20-x64` | **3 - 3 - 4** *(3 wins, 4 losses, 3 draws)* | **45.0%** | Tactical heavyweight (~2650 Elo) |
-| `MinimalChessEngine` | **9 - 1 - 0** *(9 wins, 0 losses, 1 draw)* | **95.0%** | — |
-| `ShenYu_v2.0.0` | **10 - 0 - 0** | **100.0%** | Clean sweep |
-| `rustic_3990` | **10 - 0 - 0** | **100.0%** | Clean sweep |
-| `raphael_176` | **10 - 0 - 0** | **100.0%** | Clean sweep |
-| **Overall Gauntlet** | **52.0 / 60** | **86.7%** | **Official Est. Elo: `2701 ± 129`** *(Range: 2572–2831)* |
-
-### Engine Bench (`bench 10 1 16`)
-Verified with embedded `GCNNUE07` (`<embedded gc.nnue>`):
-- **Total Nodes**: `2,566,416`
-- **Total Time**: `2,903 ms`
-- **Throughput**: **`884,056 nodes/s`** (single thread)
-- **Selectivity Depth**: Avg SelDepth **`14.8`** · Max SelDepth **`17`**
+- **Total Estimated Strength**: **`2701 ± 129 ELO`** *(Range: 2572–2831 ELO)*
 
 ---
 
