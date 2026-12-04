@@ -1,167 +1,127 @@
 @echo off
 setlocal enabledelayedexpansion
 REM ============================================================================
-REM Gauntlet Testing Script for GC-Engine
-REM Tests against multiple opponent engines to estimate ELO
+REM Gauntlet Testing & ELO Estimation Script for GC-Engine
 REM ============================================================================
 
-echo ============================================
-echo   GC-Engine Gauntlet Testing Script
-echo ============================================
+echo =====================================================================
+echo                GC-ENGINE GAUNTLET TESTING WORKER
+echo =====================================================================
 echo.
 
-REM Configuration
+REM --- Konfigurasi Utama ---
 set ENGINE_TEST=output\main.exe
 set HASH=64
-set THREADS=1
+set ENGINE_THREADS=1
+set THREADS=4
 set GAMES_PER_OPPONENT=10
-set TC=5+0.05
+set TC=5+0.1
 set CUTECHESS=cutechess\cutechess-cli.exe
-
-REM Opponent engines directory
 set OPPONENT_DIR=engines
+set OPENINGS=book\openings.epd
 
-echo Configuration:
-echo   Tested Engine: %ENGINE_TEST%
-echo   Games per opponent: %GAMES_PER_OPPONENT%
-echo   Time Control: %TC% (5 sec + 0.05 sec increment)
-echo   Hash: %HASH% MB
+if not "%~1"=="" set GAMES_PER_OPPONENT=%~1
+if not "%~2"=="" set TC=%~2
+if not "%~3"=="" set THREADS=%~3
+
+echo Konfigurasi Pengujian:
+echo   Engine Uji         : %ENGINE_TEST%
+echo   Folder Lawan       : %OPPONENT_DIR%
+echo   Game per Lawan     : %GAMES_PER_OPPONENT% games [White dan Black bergantian]
+echo   Time Control       : %TC%
+echo   Hash Tabel         : %HASH% MB
+echo   Engine Threads     : %ENGINE_THREADS%
+echo   Concurrency        : %THREADS% game simultan
+if exist "%OPENINGS%" echo   Opening Book       : %OPENINGS% [Acak dan Berimbang]
 echo.
 
-REM Check if main engine exists
+REM 1. Verifikasi Engine Uji
 if not exist "%ENGINE_TEST%" (
-    echo ERROR: Engine not found: %ENGINE_TEST%
-    echo Please build the engine first with 'mingw32-make'
+    echo [ERROR] Binary engine tidak ditemukan: %ENGINE_TEST%
+    echo Jalankan 'mingw32-make' terlebih dahulu sebelum pengujian.
     pause
     exit /b 1
 )
 
-REM Check if cutechess-cli exists
+REM 2. Verifikasi Cutechess-cli
 if not exist "%CUTECHESS%" (
-    echo.
-    echo ERROR: cutechess-cli not found at: %CUTECHESS%
-    echo.
-    echo Please either:
-    echo   1. Download cutechess-cli from: https://github.com/cutechess/cutechess/releases
-    echo   2. Extract to 'cutechess' subfolder
-    echo.
-    goto :show_example
+    echo [ERROR] cutechess-cli tidak ditemukan di: %CUTECHESS%
+    pause
+    exit /b 1
 )
 
-echo Found cutechess-cli: %CUTECHESS%
-
-REM Check for opponent engines
-if not exist "%OPPONENT_DIR%" (
-    mkdir "%OPPONENT_DIR%"
-    echo Created 'engines' folder. Please add opponent engines there.
-    goto :show_example
-)
-
-REM Count opponent engines
+REM 3. Hitung Engine Lawan
 set OPPONENT_COUNT=0
 for %%f in (%OPPONENT_DIR%\*.exe) do set /a OPPONENT_COUNT+=1
 
 if %OPPONENT_COUNT% EQU 0 (
-    echo No opponent engines found in '%OPPONENT_DIR%' folder.
-    echo Please add some UCI engines to test against.
-    goto :show_example
+    echo [ERROR] Tidak ada engine lawan [*.exe] di folder '%OPPONENT_DIR%'.
+    pause
+    exit /b 1
 )
 
-echo Found %OPPONENT_COUNT% opponent engine(s) in '%OPPONENT_DIR%':
-for %%f in (%OPPONENT_DIR%\*.exe) do echo   - %%~nxf
+echo Ditemukan %OPPONENT_COUNT% engine lawan di '%OPPONENT_DIR%':
+for %%f in (%OPPONENT_DIR%\*.exe) do echo   [+] %%~nxf
 echo.
 
-REM Ask to run
-set /p RUN_TEST="Run gauntlet test now? (y/n): "
-if /i not "%RUN_TEST%"=="y" goto :show_example
+set OPENING_FLAG=
+if exist "%OPENINGS%" set OPENING_FLAG=-openings file="%OPENINGS%" format=epd order=random
 
 echo.
-echo Starting Gauntlet Test...
-echo ============================================
+echo Memulai Gauntlet Tournament sekarang...
+echo =====================================================================
 echo.
 
-REM Run gauntlet against each opponent
-set TOTAL_WINS=0
-set TOTAL_LOSSES=0
-set TOTAL_DRAWS=0
+REM Hapus PGN hasil pertandingan lama jika ada
+del /q "results_vs_*.pgn" temp_results.txt 2>nul
 
 for %%O in (%OPPONENT_DIR%\*.exe) do (
-    echo.
-    echo ============================================
-    echo Testing against: %%~nxO
-    echo Games: %GAMES_PER_OPPONENT%  TC: %TC%
-    echo ============================================
-    echo.
+    set "OPPONENT_NAME=%%~nO"
+    set "OPPONENT_PATH=%%O"
 
-    REM Run cutechess and capture output to temp file
-    "%CUTECHESS%" -engine name="GC-Engine" cmd="%ENGINE_TEST%" option.Hash=%HASH% -engine name="%%~nO" cmd="%%O" option.Hash=%HASH% -each proto=uci tc=%TC% -games %GAMES_PER_OPPONENT% -repeat -recover -draw movenumber=50 movecount=8 score=10 -resign movecount=3 score=1000 -pgnout "results_vs_%%~nO.pgn" -ratinginterval 10 > temp_results.txt 2>&1
+    echo.
+    echo =====================================================================
+    echo Tanding: GC-Engine vs !OPPONENT_NAME!
+    echo Target : %GAMES_PER_OPPONENT% games - TC: %TC% - Concurrency: %THREADS%
+    echo =====================================================================
+
+    REM Deteksi protokol: TSCP memakai xboard, engine modern memakai uci
+    set "PROTO=uci"
+    set "OPP_OPT=option.Hash=%HASH%"
+    echo !OPPONENT_NAME! | findstr /i "tscp" >nul
+    if !errorlevel! equ 0 (
+        set "PROTO=xboard"
+        set "OPP_OPT="
+    )
+
+    "%CUTECHESS%" -engine name="GC-Engine" cmd="%ENGINE_TEST%" proto=uci option.Hash=%HASH% option.Threads=%ENGINE_THREADS% option.OwnBook=false -engine name="!OPPONENT_NAME!" cmd="!OPPONENT_PATH!" proto=!PROTO! !OPP_OPT! -each tc=%TC% -games %GAMES_PER_OPPONENT% -repeat %OPENING_FLAG% -concurrency %THREADS% -recover -draw movenumber=40 movecount=8 score=10 -resign movecount=4 score=700 -pgnout "results_vs_!OPPONENT_NAME!.pgn" -ratinginterval 5 > temp_results.txt 2>&1
+    set "MATCH_ERR=!errorlevel!"
     type temp_results.txt
 
-    REM Parse results from temp file
-    for /f "tokens=7,9,11 delims= " %%a in ('findstr /C:"Score of GC-Engine" temp_results.txt ^| findstr /V "playing"') do (
-        set WINS=%%a
-        set LOSSES=%%b
-        set DRAWS=%%c
+    if not "!MATCH_ERR!"=="0" (
+        echo [WARN] cutechess-cli keluar dengan kode !MATCH_ERR! untuk !OPPONENT_NAME!.
     )
 
     echo.
-    echo ----------------------------------------
-    echo Finished testing against %%~nxO
-    echo Results saved to: results_vs_%%~nO.pgn
-    echo.
-    echo Match Result: W-L-D = !WINS!-!LOSSES!-!DRAWS!
-    echo.
+    echo Hasil pertandingan vs !OPPONENT_NAME! tersimpan di: results_vs_!OPPONENT_NAME!.pgn
+    echo ---------------------------------------------------------------------
 )
 
 echo.
-echo ============================================
-echo         GAUNTLET COMPLETE!
-echo ============================================
-echo.
-echo Results saved to results_vs_*.pgn files
+echo =====================================================================
+echo                     SELURUH PERTANDINGAN SELESAI
+echo =====================================================================
 echo.
 
-REM Clean up temp file
 if exist temp_results.txt del temp_results.txt
 
-REM Run ELO calculator if Python is available
-echo Calculating ELO...
-echo.
-python calculate_elo.py 2>nul
+REM Jalankan kalkulator ELO otomatis
+where python >nul 2>&1
 if errorlevel 1 (
-    echo.
-    echo Python not found or script error. To calculate ELO manually:
-    echo   Performance ELO = OpponentELO + 400 * log10(Score / (1 - Score))
-    echo.
-    echo Or install Python and run: python calculate_elo.py
+    echo [WARN] Python tidak ditemukan di PATH. Jalankan manual: python calculate_elo.py
+) else (
+    python calculate_elo.py
 )
-echo.
-goto :end
 
-:show_example
 echo.
-echo ============================================
-echo Example cutechess-cli command:
-echo ============================================
-echo.
-echo %CUTECHESS% -engine name="GC-Engine" cmd="%ENGINE_TEST%" option.Hash=%HASH% -engine name="Opponent" cmd="engines\opponent.exe" option.Hash=%HASH% -each proto=uci tc=%TC% -games %GAMES_PER_OPPONENT% -repeat -recover -draw movenumber=50 movecount=8 score=10 -resign movecount=3 score=1000 -pgnout results.pgn
-echo.
-echo ============================================
-echo Recommended opponent engines for ELO testing:
-echo ============================================
-echo.
-echo   ~1000 ELO: Fruit 2.1, Faile 1.4, TSCP
-echo   ~1200 ELO: Mediocre 0.34, Sungorus 1.4
-echo   ~1500 ELO: Rodent III (easy), Zurichess
-echo   ~1800 ELO: Demolito, Counter
-echo   ~2000 ELO: Laser, Xiphos
-echo   ~2200 ELO: Ethereal, Rubichess
-echo   ~2500 ELO: Stockfish (limited), Komodo
-echo.
-echo Download engines from:
-echo   https://computerchess.org.uk/ccrl/
-echo   https://www.chess.com/computer-chess-championship
-echo.
-
-:end
-pause
+if "%CI%"=="" if "%NO_PAUSE%"=="" pause

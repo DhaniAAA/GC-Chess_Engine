@@ -21,7 +21,7 @@ EngineOptions options;
 
 const std::string ENGINE_NAME = "GC-Engine";
 const std::string ENGINE_AUTHOR = "Dhani";
-const std::string ENGINE_VERSION = "1.2.1";
+const std::string ENGINE_VERSION = "1.3.0";
 
 static StateInfo stateInfoStack[512];
 static int stateStackIdx = 0;
@@ -453,6 +453,7 @@ void UCIHandler::cmd_setoption(std::istringstream& is) {
     } else if (name == "EvalFile") {
         options.evalFile = value;
         if (NNUE::load_eval_file(value)) {
+            board.invalidate_accumulator();
             board.refresh_accumulator();
         }
     }
@@ -587,12 +588,8 @@ void UCIHandler::cmd_d() {
 
 void UCIHandler::cmd_eval() {
     int finalEval = Eval::evaluate(board);
-    if (options.useNNUE && NNUE::is_loaded() && NNUE::network_version() >= 5) {
-        if (NNUE::network_version() >= 6) {
-            std::cout << "Evaluation Method: 100% Pure GCNNUE06 (RelGeo Dual-Stream + Sparse Top-2 MoE + DrawGate)" << std::endl;
-        } else {
-            std::cout << "Evaluation Method: 100% Pure GCNNUE05 (RelGeo Dual-Stream + DrawGate)" << std::endl;
-        }
+    if (options.useNNUE && NNUE::is_loaded()) {
+        std::cout << "Evaluation Method: 100% Pure GCNNUE07 (King-Bucket HalfKA + PSQT + 8-Bucket Deep MLP + DrawGate)" << std::endl;
         std::cout << "NNUE Model File  : " << options.evalFile << std::endl;
         if (!board.is_accumulator_computed()) {
             const_cast<Board&>(board).refresh_accumulator();
@@ -624,20 +621,6 @@ void UCIHandler::cmd_eval() {
                   << (board.side_to_move() == WHITE ? "white" : "black") << ")" << std::endl;
         std::cout << std::endl;
         Eval::print_eval(board);
-    } else if (options.useNNUE && NNUE::is_loaded()) {
-        std::cout << "Evaluation Method: Pure NNUE (Perspective SCReLU)" << std::endl;
-        std::cout << "NNUE Model File  : " << options.evalFile << std::endl;
-        if (!board.is_accumulator_computed()) {
-            const_cast<Board&>(board).refresh_accumulator();
-        }
-        int rawScore = NNUE::evaluate(board, board.accumulator());
-        std::cout << "Raw NNUE Score   : " << rawScore << " cp" << std::endl;
-        int scale = Tablebase::EndgameRules::scale_factor(board);
-        if (scale != 128) {
-            std::cout << "Endgame Scale    : " << scale << "/128" << std::endl;
-        }
-        std::cout << "Final Evaluation : " << finalEval << " cp (side to move: "
-                  << (board.side_to_move() == WHITE ? "white" : "black") << ")" << std::endl;
     } else {
         std::cout << "Evaluation Method: Hand-Crafted Evaluation (HCE)" << std::endl;
         if (!options.useNNUE) {

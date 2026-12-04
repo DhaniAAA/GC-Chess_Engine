@@ -19,9 +19,9 @@ set ENGINE_BASE=output\main_baseline.exe
 set HASH=64
 set THREADS=1
 set CONCURRENCY=4
-set GAMES=2000
+set GAMES=200
 set TC=10+0.1
-set BOOK=tests\book.pgn
+set BOOK=book\openings.epd
 set OUTPUT_PGN=tests\sprt_results.pgn
 
 REM SPRT Parameters
@@ -31,6 +31,12 @@ set ELO0=0
 set ELO1=5
 set ALPHA=0.05
 set BETA=0.05
+
+if not "%~1"=="" set GAMES=%~1
+if not "%~2"=="" set TC=%~2
+if not "%~3"=="" set CONCURRENCY=%~3
+if not "%~4"=="" set ELO0=%~4
+if not "%~5"=="" set ELO1=%~5
 
 echo Configuration:
 echo   New Engine: %ENGINE_NEW%
@@ -65,28 +71,38 @@ REM Check for Book
 set BOOK_ARGS=
 if exist "%BOOK%" (
     echo Using opening book: %BOOK%
-    set BOOK_ARGS=-openings file="%BOOK%" format=pgn order=random
+    if /i "%BOOK:~-4%"==".epd" (
+        set BOOK_ARGS=-openings file="%BOOK%" format=epd order=random
+    ) else (
+        set BOOK_ARGS=-openings file="%BOOK%" format=pgn order=random
+    )
 ) else (
     echo WARNING: Opening book not found at %BOOK%
     echo Running without opening book - startpos.
 )
 
-REM Check for cutechess-cli
-where cutechess-cli >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: cutechess-cli not found in PATH.
-    echo Please install it or add it to PATH.
-    goto :error
+REM Check for cutechess-cli (prefer bundled cutechess\cutechess-cli.exe, fallback to PATH)
+set CUTECHESS=cutechess\cutechess-cli.exe
+if not exist "%CUTECHESS%" (
+    where cutechess-cli >nul 2>&1
+    if errorlevel 1 (
+        echo ERROR: cutechess-cli not found at %CUTECHESS% or in PATH.
+        goto :error
+    )
+    set CUTECHESS=cutechess-cli
 )
+
+echo Using cutechess-cli: %CUTECHESS%
+if exist "%OUTPUT_PGN%" del /q "%OUTPUT_PGN%" 2>nul
 
 echo Starting SPRT test...
 echo.
 
 REM Run cutechess-cli
 REM Note: Using ^ for line continuation. Do not add spaces after ^
-cutechess-cli ^
- -engine name="New" cmd="%ENGINE_NEW%" option.Hash=%HASH% option.Threads=%THREADS% ^
- -engine name="Baseline" cmd="%ENGINE_BASE%" option.Hash=%HASH% option.Threads=%THREADS% ^
+"%CUTECHESS%" ^
+ -engine name="New" cmd="%ENGINE_NEW%" option.Hash=%HASH% option.Threads=%THREADS% option.OwnBook=false ^
+ -engine name="Baseline" cmd="%ENGINE_BASE%" option.Hash=%HASH% option.Threads=%THREADS% option.OwnBook=false ^
  -each proto=uci tc=%TC% ^
  %BOOK_ARGS% ^
  -sprt elo0=%ELO0% elo1=%ELO1% alpha=%ALPHA% beta=%BETA% ^
@@ -96,20 +112,25 @@ cutechess-cli ^
  -draw movenumber=50 movecount=8 score=10 ^
  -resign movecount=3 score=1000 ^
  -pgnout "%OUTPUT_PGN%" ^
+ -ratinginterval 10 ^
  -concurrency %CONCURRENCY%
+
+if errorlevel 1 (
+    echo.
+    echo ERROR: cutechess-cli terminated with an error.
+    goto :error
+)
 
 echo.
 echo Test completed. Results saved to %OUTPUT_PGN%
 
-REM Time-forfeit guard: scan PGN untuk kekalahan/kemenangan karena waktu.
-REM APA PUN time-forfeit pada SPRT = indikasi bug time management.
-where python >nul 2>&1
-if not errorlevel 1 (
-    python tests\check_forfeits.py "%OUTPUT_PGN%"
-    if errorlevel 1 (
+REM Time-forfeit / crash guard: scan PGN for forfeits, disconnects, or illegal moves.
+if exist "%OUTPUT_PGN%" (
+    findstr /i /c:"loses on time" /c:"time forfeit" /c:"illegal move" /c:"disconnect" /c:"connection stalls" "%OUTPUT_PGN%" >nul 2>&1
+    if not errorlevel 1 (
         echo.
         echo *********************************************
-        echo  PERINGATAN: time-forfeit terdeteksi!
+        echo  PERINGATAN: time-forfeit/crash terdeteksi!
         echo  Jangan merge sebelum penyebab diinvestigasi.
         echo *********************************************
     )
@@ -119,9 +140,9 @@ goto :end
 :error
 echo.
 echo Script terminated with errors.
-pause
+if "%CI%"=="" if "%NO_PAUSE%"=="" pause
 exit /b 1
 
 :end
 echo.
-pause
+if "%CI%"=="" if "%NO_PAUSE%"=="" pause

@@ -91,6 +91,10 @@ public:
     NNUE::Accumulator& accumulator() { return st->accumulator; }
     bool is_accumulator_computed() const { return st->accComputed; }
     void refresh_accumulator();
+    void invalidate_accumulator() {
+        st->accComputed = false;
+        st->nnueCached = false;
+    }
     bool is_nnue_cached() const { return st->nnueCached; }
     int32_t cached_nnue_score() const { return st->nnueScore; }
     void set_nnue_cache(int32_t score) const {

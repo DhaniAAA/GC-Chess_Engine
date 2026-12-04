@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 1020" width="1240" height="1020" role="img" aria-label="GCNNUE07 Architecture Flowchart">
+  <defs>
+    <linearGradient id="fcBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080c16"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="startGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="endGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1240" height="1020" rx="16" fill="url(#fcBg)"/>
+  <rect x="1.5" y="1.5" width="1237" height="1017" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Title (No Legend) -->
+  <text x="620" y="38" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="800" fill="#f8fafc">GCNNUE07 Evaluation Flowchart</text>
+  <text x="620" y="60" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" fill="#94a3b8">King-Bucket HalfKA · FinnyTable Cache · Pairwise SCReLU · 32 Tactical Leaf Features · 8-Bucket Deep MLP · DrawGate</text>
+
+  <!-- ==================== ROW 1: START PILL ==================== -->
+  <rect x="290" y="82" width="660" height="58" rx="29" fill="url(#startGrad)" stroke="#7dd3fc" stroke-width="1.5"/>
+  <text x="620" y="106" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14.5" font-weight="800" fill="#ffffff">START: Chess Board Position (STM, NTM, Bitboards, HMC)</text>
+  <text x="620" y="126" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11.5" fill="#e0f2fe">Weights: gc.nnue (6,639,712 bytes) | Fallback: HCE if UseNNUE=false</text>
+
+  <!-- Distribution Bus from Start -->
+  <path d="M 620 140 L 620 164" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <path d="M 275 164 L 1050 164" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <path d="M 275 164 L 275 188" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+  <path d="M 695 164 L 695 188" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arrPurple)"/>
+  <path d="M 1050 164 L 1050 188" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#arrAmber)"/>
+
+  <!-- ==================== LEFT BRANCH: HALFKA & FINNYTABLE ==================== -->
+  <!-- Step 1A: King Bucket & Mirror -->
+  <rect x="55" y="194" width="440" height="60" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="275" y="218" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#7dd3fc">Compute King Bucket &amp; Horizontal Mirror</text>
+  <text x="275" y="238" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">kb = BUCKET_MAP[rel_ksq] (0..7) | mir = (file &gt;= 4)</text>
+
+  <path d="M 275 254 L 275 274" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+
+  <!-- Decision Diamond: Bucket / Mirror Crossed? -->
+  <polygon points="275,280 420,326 275,372 130,326" fill="#172033" stroke="#fbbf24" stroke-width="2"/>
+  <text x="275" y="322" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fde68a">King Bucket or</text>
+  <text x="275" y="339" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fde68a">Mirror Changed?</text>
+
+  <!-- NO Branch (Left) -->
+  <path d="M 130 326 L 105 326 L 105 394" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+  <rect x="64" y="303" width="36" height="19" rx="4" fill="#064e3b" stroke="#34d399" stroke-width="1"/>
+  <text x="82" y="316" text-anchor="middle" font-family="'Consolas', monospace" font-size="10.5" font-weight="700" fill="#6ee7b7">NO</text>
+
+  <rect x="38" y="400" width="224" height="68" rx="10" fill="#0d1b22" stroke="#10b981" stroke-width="1.5"/>
+  <text x="150" y="422" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#34d399">Incremental O(Δ) Update</text>
+  <text x="150" y="440" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="10.5" fill="#cbd5e1">Sub/Add DirtyPiece</text>
+  <text x="150" y="456" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="10.5" fill="#94a3b8">Feature idx: 0..6143</text>
+
+  <!-- YES Branch (Right) -->
+  <path d="M 420 326 L 445 326 L 445 394" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#arrAmber)"/>
+  <rect x="448" y="303" width="40" height="19" rx="4" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
+  <text x="468" y="316" text-anchor="middle" font-family="'Consolas', monospace" font-size="10.5" font-weight="700" fill="#fde68a">YES</text>
+
+  <rect x="282" y="400" width="232" height="68" rx="10" fill="#1a1625" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="398" y="422" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fbbf24">FinnyTable Cache Sync</text>
+  <text x="398" y="440" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="10.5" fill="#cbd5e1">XOR diff [persp][kb][mir]</text>
+  <text x="398" y="456" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="10.5" fill="#94a3b8">thread_local cache</text>
+
+  <!-- Merge back into Accumulator & PSQT -->
+  <path d="M 150 468 L 150 484 L 275 484 L 275 496" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <path d="M 398 468 L 398 484 L 275 484 L 275 496" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+
+  <rect x="55" y="502" width="440" height="62" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="275" y="525" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Accumulator v[2][512] &amp; PSQT[2][8]</text>
+  <text x="275" y="546" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#38bdf8">6144 → 512 int16 (QA=255) | 6144 → 8 int32</text>
+
+  <path d="M 275 564 L 275 586" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+
+  <!-- Pairwise SCReLU -->
+  <rect x="55" y="592" width="440" height="72" rx="10" fill="#111827" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="275" y="614" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#c4b5fd">Pairwise SCReLU (AVX2 / AVX-512)</text>
+  <text x="275" y="634" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#e2e8f0">clamp(v[i],0,255) × clamp(v[i+256],0,255) &gt;&gt; 9</text>
+  <text x="275" y="651" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#34d399">Output: 256 (STM) + 256 (NTM) = 512 int16</text>
+
+  <!-- ==================== CENTER BRANCH: 32 TACTICAL LEAF FEATURES ==================== -->
+  <rect x="535" y="194" width="320" height="274" rx="10" fill="#131126" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="695" y="218" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#ddd6fe">Extract 32 Leaf Tactical Features</text>
+  <text x="695" y="236" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#a78bfa">extract_tactical_features_v7()</text>
+  <line x1="555" y1="247" x2="835" y2="247" stroke="#2e2459" stroke-width="1"/>
+  <text x="555" y="270" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[00..11] HMC 50-move thresholds</text>
+  <text x="555" y="293" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[12]     Opposite-color bishops</text>
+  <text x="555" y="316" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[13..14] Check / double-check</text>
+  <text x="555" y="339" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[15..16] Pinned pieces (STM/NTM)</text>
+  <text x="555" y="362" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[17..19] Bishop pairs &amp; queens</text>
+  <text x="555" y="385" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[20..25] King dist (2..6, &gt;=7)</text>
+  <text x="555" y="408" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[26..29] Pawn/non-pawn counts</text>
+  <text x="555" y="431" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">[30..31] Passed pawns (STM/NTM)</text>
+  <text x="695" y="454" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" fill="#c4b5fd">Scaled to [0..127] · Bypasses FT</text>
+
+  <!-- ==================== RIGHT BRANCH: PHASE BUCKET SELECTOR ==================== -->
+  <rect x="895" y="194" width="310" height="96" rx="10" fill="#171411" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="1050" y="219" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#fde68a">Phase Output Bucket Router</text>
+  <text x="1050" y="241" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11.5" fill="#fbbf24">b = (popcount(all) - 2) / 4</text>
+  <text x="1050" y="260" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" fill="#cbd5e1">Selects Bucket b ∈ [0..7]</text>
+  <text x="1050" y="277" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#94a3b8">for PSQT[b] &amp; MLP L1..L3[b]</text>
+
+  <!-- Bucket control arrow (dashed amber) -->
+  <path d="M 1050 290 L 1050 800 L 1022 800" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="5,4" fill="none" marker-end="url(#arrAmber)"/>
+  <text x="1062" y="545" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#fbbf24">selects b ∈ [0..7]</text>
+
+  <!-- ==================== MERGE: CONCATENATION (544) ==================== -->
+  <path d="M 275 664 L 275 680 L 450 680 L 450 692" stroke="#818cf8" stroke-width="2" fill="none" marker-end="url(#arrPurple)"/>
+  <path d="M 695 468 L 695 680 L 590 680 L 590 692" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arrPurple)"/>
+
+  <rect x="240" y="698" width="580" height="50" rx="10" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.6"/>
+  <text x="530" y="719" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#e0e7ff">Concatenate Input Vector (L1_INPUT_SIZE = 544)</text>
+  <text x="530" y="737" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#34d399">[ 512 Pairwise SCReLU  |  32 Tactical Leaf Features ]</text>
+
+  <!-- Concat -> L1 -->
+  <path d="M 530 748 L 530 758 L 200 758 L 200 768" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+
+  <!-- ==================== 8-BUCKET DEEP MLP (3 HORIZONTAL STEPS) ==================== -->
+  <rect x="55" y="774" width="290" height="56" rx="10" fill="#0d1b22" stroke="#10b981" stroke-width="1.5"/>
+  <text x="200" y="797" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="12" font-weight="700" fill="#6ee7b7">L1[b]: Linear(544 → 32)</text>
+  <text x="200" y="816" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" fill="#cbd5e1">+ Clipped SCReLU (int8×uint8)</text>
+
+  <path d="M 345 802 L 389 802" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+
+  <rect x="395" y="774" width="270" height="56" rx="10" fill="#0d1b22" stroke="#10b981" stroke-width="1.5"/>
+  <text x="530" y="797" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="12" font-weight="700" fill="#6ee7b7">L2[b]: Linear(32 → 32)</text>
+  <text x="530" y="816" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" fill="#cbd5e1">+ Clipped SCReLU</text>
+
+  <path d="M 665 802 L 709 802" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+
+  <rect x="715" y="774" width="300" height="56" rx="10" fill="#0d1b22" stroke="#34d399" stroke-width="1.6"/>
+  <text x="865" y="797" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="12" font-weight="700" fill="#34d399">L3[b]: Linear(32 → 2)</text>
+  <text x="865" y="816" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#fde68a">Emits [value_out, draw_logit]</text>
+
+  <!-- ==================== PSQT BYPASS ROUTE (FAR LEFT) ==================== -->
+  <path d="M 55 533 L 24 533 L 24 888 L 128 888" stroke="#fbbf24" stroke-width="2" stroke-dasharray="6,4" fill="none" marker-end="url(#arrAmber)"/>
+  <rect x="7" y="675" width="34" height="82" rx="6" fill="#090d16" stroke="#f59e0b" stroke-width="1"/>
+  <text x="24" y="716" text-anchor="middle" dominant-baseline="central" font-family="'Consolas', 'Courier New', monospace" font-size="10.5" fill="#fde68a" transform="rotate(-90 24 716)">PSQT[b]</text>
+
+  <!-- ==================== ROW 5: RAW SUM & DRAWGATE ==================== -->
+  <path d="M 790 830 L 790 842 L 370 842 L 370 852" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+  <path d="M 920 830 L 920 852" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#arrAmber)"/>
+
+  <rect x="135" y="858" width="470" height="58" rx="10" fill="#111827" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="370" y="881" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fde68a">Combine PSQT &amp; Positional Value</text>
+  <text x="370" y="901" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#e2e8f0">raw = (psqt[stm][b] - psqt[ntm][b]) / 2 + value_out / 16</text>
+
+  <rect x="655" y="858" width="470" height="58" rx="10" fill="#111827" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="890" y="881" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fbbf24">DrawGate Attenuation (from draw_logit)</text>
+  <text x="890" y="901" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#cbd5e1">gate ∈ [0.15, 1.0] — dampens fortress / OCB / draws</text>
+
+  <!-- ==================== ROW 6: END TERMINAL PILL ==================== -->
+  <path d="M 370 916 L 370 932 L 560 932 L 560 942" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+  <path d="M 890 916 L 890 932 L 680 932 L 680 942" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#arrAmber)"/>
+
+  <rect x="240" y="948" width="760" height="54" rx="27" fill="url(#endGrad)" stroke="#6ee7b7" stroke-width="1.5"/>
+  <text x="620" y="971" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="800" fill="#ffffff">OUTPUT: Final Centipawn Score = round(raw × gate)</text>
+  <text x="620" y="989" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace" font-size="11" fill="#ecfdf5">Factorized training (ft_base + ft_kb) collapsed at export · 0 cp C++/PyTorch parity</text>
+</svg>

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="GC-Engine Training and Verification Pipeline">
+  <defs>
+    <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="pipeArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="pipeArrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="420" rx="16" fill="url(#pipeBg)"/>
+  <rect x="1.5" y="1.5" width="1197" height="417" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="36" y="42" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="800" fill="#f8fafc">End-to-End Training, Parity &amp; Release Pipeline</text>
+  <text x="36" y="64" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" fill="#94a3b8">Observed on Kaggle 2× Tesla T4 (PyTorch 2.11.0+cu128, nvcc 12.8) · 112.2M unique positions · 1,564,537 pos/s training throughput</text>
+
+  <!-- Step 1: Datagen & Filtering -->
+  <g transform="translate(36, 90)">
+    <rect width="260" height="245" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
+    <rect width="260" height="34" rx="12" fill="#1e293b"/>
+    <rect y="18" width="260" height="16" fill="#1e293b"/>
+    <text x="130" y="22" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#38bdf8">1. DATAGEN &amp; CLEANING</text>
+
+    <text x="18" y="60" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• datagen / kaggle_datagen.py</text>
+    <text x="26" y="78" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">Self-play FEN | score | WDL</text>
+
+    <text x="18" y="106" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• check_dataset_fen.py</text>
+    <text x="26" y="124" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">Audits missing-score FEN lines</text>
+
+    <text x="18" y="152" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#34d399">• Auto Unscored Guard</text>
+    <text x="26" y="170" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">Rejects bare FENs (no delimiter,</text>
+    <text x="26" y="186" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">NaN/Inf, missing CP/WDL)</text>
+
+    <rect x="16" y="202" width="228" height="28" rx="6" fill="#090d16" stroke="#334155" stroke-width="1"/>
+    <text x="130" y="220" text-anchor="middle" font-family="'Consolas', monospace" font-size="11" fill="#7dd3fc">25 files · 7.1 GB text corpus</text>
+  </g>
+
+  <path d="M 296 212 L 324 212" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#pipeArrow)"/>
+
+  <!-- Step 2: C++20 Fast Loader -->
+  <g transform="translate(330, 90)">
+    <rect width="260" height="245" rx="12" fill="#0f172a" stroke="#3730a3" stroke-width="1.4"/>
+    <rect width="260" height="34" rx="12" fill="#312e81"/>
+    <rect y="18" width="260" height="16" fill="#312e81"/>
+    <text x="130" y="22" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#c7d2fe">2. C++20 FAST INGESTION</text>
+
+    <text x="18" y="60" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• Custom fast_parse_float</text>
+    <text x="26" y="78" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">Zero-locale numeric parser</text>
+
+    <text x="18" y="106" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• 32 Bytes / Position Struct</text>
+    <text x="26" y="124" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">Bitboards + 4-bit piece nibbles +</text>
+    <text x="26" y="140" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">packed cp/wdl/hmc/meta</text>
+
+    <text x="18" y="168" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#34d399">• Exact Board Deduplication</text>
+    <text x="26" y="186" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">112,231,552 unique positions</text>
+
+    <rect x="16" y="202" width="228" height="28" rx="6" fill="#090d16" stroke="#4338ca" stroke-width="1"/>
+    <text x="130" y="220" text-anchor="middle" font-family="'Consolas', monospace" font-size="11" fill="#a5b4fc">953,756 lines/s (118.00s)</text>
+  </g>
+
+  <path d="M 590 212 L 618 212" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#pipeArrow)"/>
+
+  <!-- Step 3: Fused CUDA Kernel & Training -->
+  <g transform="translate(624, 90)">
+    <rect width="268" height="245" rx="12" fill="#0f172a" stroke="#065f46" stroke-width="1.4"/>
+    <rect width="268" height="34" rx="12" fill="#064e3b"/>
+    <rect y="18" width="268" height="16" fill="#064e3b"/>
+    <text x="134" y="22" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#6ee7b7">3. FUSED CUDA FP16 TRAINER</text>
+
+    <text x="18" y="60" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• decode_v7_kernel&lt;__half&gt;</text>
+    <text x="26" y="78" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">On-GPU bitboard, pin, passed-pawn</text>
+    <text x="26" y="94" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">&amp; king-bucket feature decoding</text>
+
+    <text x="18" y="122" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• Tensor Core Bucketed MLP</text>
+    <text x="26" y="140" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">FP16 AMP + torch.bmm +</text>
+    <text x="26" y="156" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">WDL/CP loss + F.softplus DrawGate</text>
+
+    <text x="18" y="184" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#fbbf24">• Multi-GPU DDP / DataParallel</text>
+
+    <rect x="16" y="202" width="236" height="28" rx="6" fill="#090d16" stroke="#10b981" stroke-width="1"/>
+    <text x="134" y="220" text-anchor="middle" font-family="'Consolas', monospace" font-size="11" fill="#34d399">1,564,537 pos/s · 71.6s / epoch</text>
+  </g>
+
+  <path d="M 892 212 L 920 212" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#pipeArrowGreen)"/>
+
+  <!-- Step 4: Export, Parity & Gauntlet -->
+  <g transform="translate(926, 90)">
+    <rect width="238" height="245" rx="12" fill="#0f172a" stroke="#b45309" stroke-width="1.4"/>
+    <rect width="238" height="34" rx="12" fill="#78350f"/>
+    <rect y="18" width="238" height="16" fill="#78350f"/>
+    <text x="119" y="22" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#fde68a">4. EXPORT &amp; ENGINE VERIFY</text>
+
+    <text x="16" y="60" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• Quantize &amp; Embed gc.nnue</text>
+    <text x="24" y="78" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">GCNNUE07 (6,639,712 bytes)</text>
+
+    <text x="16" y="106" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#34d399">• --test-parity Check</text>
+    <text x="24" y="124" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">C++ SIMD vs Python max Δ = 0 cp</text>
+
+    <text x="16" y="152" font-family="'Consolas', monospace" font-size="11.5" font-weight="700" fill="#e2e8f0">• Cutechess Gauntlet &amp; SPRT</text>
+    <text x="24" y="170" font-family="system-ui, sans-serif" font-size="11.5" fill="#94a3b8">run_gauntlet.bat / sprt_run.py</text>
+
+    <rect x="14" y="202" width="210" height="28" rx="6" fill="#090d16" stroke="#f59e0b" stroke-width="1"/>
+    <text x="119" y="220" text-anchor="middle" font-family="'Consolas', monospace" font-size="11" fill="#fbbf24">Est. 2701 ± 129 ELO (52/60)</text>
+  </g>
+
+  <!-- Footer Strip -->
+  <rect x="36" y="354" width="1128" height="44" rx="10" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <text x="54" y="381" font-family="'Consolas', monospace" font-size="12" fill="#94a3b8">Quick Verify:</text>
+  <text x="155" y="381" font-family="'Consolas', monospace" font-size="12" fill="#38bdf8">mingw32-make pext-pgo-use</text>
+  <text x="368" y="381" font-family="'Consolas', monospace" font-size="12" fill="#475569">|</text>
+  <text x="385" y="381" font-family="'Consolas', monospace" font-size="12" fill="#34d399">echo "perft 5" | .\output\main.exe</text>
+  <text x="678" y="381" font-family="'Consolas', monospace" font-size="12" fill="#475569">|</text>
+  <text x="695" y="381" font-family="'Consolas', monospace" font-size="12" fill="#a78bfa">echo "bench" | .\output\main.exe</text>
+  <text x="955" y="381" font-family="'Consolas', monospace" font-size="12" fill="#475569">|</text>
+  <text x="972" y="381" font-family="'Consolas', monospace" font-size="12" fill="#fbbf24">.\run_gauntlet.bat</text>
+</svg>

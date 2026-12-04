@@ -197,18 +197,43 @@ void Board::refresh_accumulator() {
     }
 
     if (cur && cur->accComputed) {
-        for (int i = count - 1; i >= 0; --i) {
-            StateInfo* dst = chain[i];
-            const StateInfo* src = dst->previous;
-            if (dst->dirty.addCount == 0 && dst->dirty.remCount == 0) {
-                std::memcpy(&dst->accumulator, &src->accumulator, sizeof(NNUE::Accumulator));
-            } else {
-                NNUE::apply_delta_copy(src->accumulator, dst->accumulator,
-                                       dst->dirty.addW, dst->dirty.addB, dst->dirty.addCount,
-                                       dst->dirty.remW, dst->dirty.remB, dst->dirty.remCount);
-            }
-            dst->accComputed = true;
+        uint8_t combinedRefresh = 0;
+        for (int i = 0; i < count; ++i) {
+            combinedRefresh |= chain[i]->dirty.refreshMask;
         }
+        if (combinedRefresh == 0) {
+            for (int i = count - 1; i >= 0; --i) {
+                StateInfo* dst = chain[i];
+                const StateInfo* src = dst->previous;
+                if (dst->dirty.addCount == 0 && dst->dirty.remCount == 0) {
+                    std::memcpy(&dst->accumulator, &src->accumulator, sizeof(NNUE::Accumulator));
+                } else {
+                    NNUE::apply_delta_copy(src->accumulator, dst->accumulator,
+                                           dst->dirty.addW, dst->dirty.addB, dst->dirty.addCount,
+                                           dst->dirty.remW, dst->dirty.remB, dst->dirty.remCount);
+                }
+                dst->accComputed = true;
+            }
+            return;
+        }
+
+        for (int p = 0; p < 2; ++p) {
+            Color persp = static_cast<Color>(p);
+            if (combinedRefresh & (1U << p)) {
+                NNUE::refresh_perspective(*this, st->accumulator, persp);
+            } else {
+                for (int i = count - 1; i >= 0; --i) {
+                    StateInfo* dst = chain[i];
+                    const StateInfo* src = dst->previous;
+                    const int16_t* addArr = (p == 0) ? dst->dirty.addW : dst->dirty.addB;
+                    const int16_t* remArr = (p == 0) ? dst->dirty.remW : dst->dirty.remB;
+                    NNUE::apply_delta_copy_perspective(src->accumulator, dst->accumulator, persp,
+                                                       addArr, dst->dirty.addCount,
+                                                       remArr, dst->dirty.remCount);
+                }
+            }
+        }
+        st->accComputed = true;
         return;
     }
 
@@ -577,28 +602,42 @@ void Board::do_move(Move m, StateInfo& newSt) {
 
     st->accComputed = false;
     st->nnueCached = false;
+    st->dirty.refreshMask = 0;
     if (NNUE::is_loaded()) {
         int addCount = 0, remCount = 0;
+        const Square wk = king_square(WHITE);
+        const Square bk = king_square(BLACK);
+        if (type_of(pc) == KING &&
+            (NNUE::king_bucket(us, from) != NNUE::king_bucket(us, to) ||
+             NNUE::king_mirror(from) != NNUE::king_mirror(to))) {
+            st->dirty.refreshMask |= static_cast<uint8_t>(1U << us);
+        }
+        auto feat_w = [&](Piece p, Square s) -> int16_t {
+            return static_cast<int16_t>(NNUE::feature_index_v7(WHITE, wk, p, s));
+        };
+        auto feat_b = [&](Piece p, Square s) -> int16_t {
+            return static_cast<int16_t>(NNUE::feature_index_v7(BLACK, bk, p, s));
+        };
 
         if (captured != NO_PIECE) {
             Square capsq = m.is_enpassant() ? Square(to - pawn_push(us)) : to;
-            st->dirty.remW[remCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, captured, capsq));
-            st->dirty.remB[remCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, captured, capsq));
+            st->dirty.remW[remCount] = feat_w(captured, capsq);
+            st->dirty.remB[remCount] = feat_b(captured, capsq);
             remCount++;
         }
 
-        st->dirty.remW[remCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, pc, from));
-        st->dirty.remB[remCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, pc, from));
+        st->dirty.remW[remCount] = feat_w(pc, from);
+        st->dirty.remB[remCount] = feat_b(pc, from);
         remCount++;
 
         if (m.is_promotion()) {
             Piece promoted = make_piece(us, m.promotion_type());
-            st->dirty.addW[addCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, promoted, to));
-            st->dirty.addB[addCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, promoted, to));
+            st->dirty.addW[addCount] = feat_w(promoted, to);
+            st->dirty.addB[addCount] = feat_b(promoted, to);
             addCount++;
         } else {
-            st->dirty.addW[addCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, pc, to));
-            st->dirty.addB[addCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, pc, to));
+            st->dirty.addW[addCount] = feat_w(pc, to);
+            st->dirty.addB[addCount] = feat_b(pc, to);
             addCount++;
         }
 
@@ -607,12 +646,12 @@ void Board::do_move(Move m, StateInfo& newSt) {
             Square rto   = (to > from) ? Square(from + 1) : Square(from - 1);
             Piece rook = make_piece(us, ROOK);
 
-            st->dirty.remW[remCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, rook, rfrom));
-            st->dirty.remB[remCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, rook, rfrom));
+            st->dirty.remW[remCount] = feat_w(rook, rfrom);
+            st->dirty.remB[remCount] = feat_b(rook, rfrom);
             remCount++;
 
-            st->dirty.addW[addCount] = static_cast<int16_t>(NNUE::feature_index(WHITE, rook, rto));
-            st->dirty.addB[addCount] = static_cast<int16_t>(NNUE::feature_index(BLACK, rook, rto));
+            st->dirty.addW[addCount] = feat_w(rook, rto);
+            st->dirty.addB[addCount] = feat_b(rook, rto);
             addCount++;
         }
 
@@ -692,6 +731,7 @@ void Board::do_null_move(StateInfo& newSt) {
     st = &newSt;
     st->dirty.addCount = 0;
     st->dirty.remCount = 0;
+    st->dirty.refreshMask = 0;
     st->accComputed = false;
     st->nnueCached = false;
     if (st->enPassant != SQ_NONE) {

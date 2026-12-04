@@ -38,7 +38,7 @@ def main():
         lines = keep
         print(f"Running {len(lines)} selected positions")
     eng = subprocess.Popen([ENGINE], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, text=True, bufsize=1)
+                           stdout=subprocess.PIPE, text=True, bufsize=1, cwd=str(ROOT))
     out = eng.stdout
 
     def send(cmd):

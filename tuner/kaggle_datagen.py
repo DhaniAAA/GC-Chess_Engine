@@ -36,7 +36,7 @@ WIN_ADJ        = None         # None = default engine (1000 normal, >=2500 saat 
 
 # 🧠 PENGATURAN EVALUASI NNUE
 USE_NNUE       = True         # True = Gunakan NNUE untuk evaluasi selfplay, False = Fallback HCE
-NNUE_FILE      = "GCNNUE04.nnue"    # Nama / path file bobot NNUE hasil training
+NNUE_FILE      = "gc.nnue"          # Nama / path fallback file bobot NNUE hasil training
 
 # 🌟 FITUR PENGGABUNGAN FILE (MERGE)
 AUTO_MERGE     = True         # True = Gabungkan seluruh chunk jadi 1 file tunggal
@@ -72,12 +72,9 @@ POSSIBLE_ENDGAME_SEEDS = [
 ]
 RESOLVED_ENDGAME_SEEDS = next((str(p) for p in POSSIBLE_ENDGAME_SEEDS if p.is_file()), None)
 
-# Deteksi otomatis letak file bobot NNUE (mendukung GCNNUE05, GCNNUE04, GCNNUE03, dan GCNNUE02)
+# Deteksi otomatis letak file bobot NNUE (hanya GCNNUE07)
 VALID_NNUE_FORMATS = {
-    b"GCNNUE05": (1512664, "GCNNUE05 (Pure RelGeo Dual-Stream + DrawGate)"),
-    b"GCNNUE04": (803880, "GCNNUE04 (Unified CP-HG)"),
-    b"GCNNUE03": (803880, "GCNNUE03 (8 output buckets)"),
-    b"GCNNUE02": (789516, "GCNNUE02 (single bucket)")
+    b"GCNNUE07": (6639712, "GCNNUE07 (King-Bucket HalfKA + PSQT + 32-Tac + 8-Bucket Deep MLP + DrawGate)"),
 }
 
 POSSIBLE_NNUE_PATHS = [
@@ -124,11 +121,6 @@ def find_best_nnue_path() -> Path:
             candidates.append((p, desc))
     if not candidates:
         return next((p for p in POSSIBLE_NNUE_PATHS if p.is_file()), Path(NNUE_FILE))
-    # Utamakan format terbaru GCNNUE05 lalu GCNNUE04 / GCNNUE03 jika ada
-    for ver in ("GCNNUE05", "GCNNUE04", "GCNNUE03"):
-        v_list = [p for p, desc in candidates if ver in desc]
-        if v_list:
-            return v_list[0]
     return candidates[0][0]
 
 RESOLVED_NNUE_PATH = find_best_nnue_path()
@@ -461,7 +453,7 @@ class KaggleDatagenManager:
             valid_nnue, reason = is_valid_nnue_file(Path(self.nnue_file))
             if not valid_nnue:
                 print(f"\n[FATAL NNUE] File NNUE tidak valid -> {reason}")
-                print("Pastikan file gc.nnue versi GCNNUE05 (1,512,664 bytes) atau GCNNUE04/03 (803,880 bytes) tersedia.")
+                print("Pastikan file gc.nnue versi GCNNUE07 (6,639,712 bytes) tersedia.")
                 print("Jika ingin datagen memakai HCE (tanpa NNUE), jalankan dengan argumen --no-nnue.")
                 return
             else:

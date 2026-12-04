@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280" width="280" height="280" role="img" aria-label="GC-Engine Emblem Logo">
+  <defs>
+    <linearGradient id="shieldBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#111c3a"/>
+      <stop offset="100%" stop-color="#090e1c"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="knightBody" x1="15%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="50%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="knightEdge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="crownGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="55%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <pattern id="microBoard" width="28" height="28" patternUnits="userSpaceOnUse">
+      <rect width="14" height="14" fill="#38bdf8" fill-opacity="0.05"/>
+      <rect x="14" y="14" width="14" height="14" fill="#38bdf8" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+
+  <!-- Outer Shield Badge -->
+  <path d="M 140 12 L 246 48 L 246 146 C 246 206 198 248 140 268 C 82 248 34 206 34 146 L 34 48 Z"
+        fill="url(#shieldBg)" stroke="url(#rimGrad)" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Subtle Inner Shield & Micro Chessboard -->
+  <path d="M 140 24 L 234 56 L 234 144 C 234 198 190 235 140 254 C 90 235 46 198 46 144 L 46 56 Z"
+        fill="url(#microBoard)" stroke="#1e3a5f" stroke-width="1.5" stroke-linejoin="round"/>
+
+  <!-- Neural Network Circuit Accent Lines Behind Knight -->
+  <g stroke="#38bdf8" stroke-width="1.8" stroke-opacity="0.55" fill="none">
+    <path d="M 62 96 L 88 96 L 104 112"/>
+    <path d="M 58 148 L 86 148 L 102 134"/>
+    <path d="M 218 112 L 194 112 L 178 128"/>
+    <path d="M 214 166 L 188 166 L 172 150"/>
+  </g>
+  <circle cx="62" cy="96" r="4" fill="#38bdf8"/>
+  <circle cx="58" cy="148" r="4" fill="#818cf8"/>
+  <circle cx="218" cy="112" r="4" fill="#34d399"/>
+  <circle cx="214" cy="166" r="4" fill="#38bdf8"/>
+
+  <!-- Geometric Crown on Shield Crest -->
+  <path d="M 104 68 L 112 42 L 127 56 L 140 34 L 153 56 L 168 42 L 176 68 Z"
+        fill="url(#crownGold)" stroke="#fef3c7" stroke-width="1.4" stroke-linejoin="round"/>
+  <circle cx="140" cy="31" r="3.5" fill="#fef08a"/>
+  <circle cx="111" cy="39" r="2.8" fill="#38bdf8"/>
+  <circle cx="169" cy="39" r="2.8" fill="#34d399"/>
+
+  <!-- Geometric Sculpted Chess Knight Silhouette -->
+  <path d="M 88 214
+           L 194 214
+           L 186 194
+           L 166 190
+           C 178 168 184 140 176 112
+           C 170 92 154 78 134 74
+           L 126 66
+           L 118 76
+           L 104 72
+           L 106 86
+           L 82 114
+           L 76 130
+           L 94 138
+           L 124 128
+           L 132 136
+           C 116 148 98 166 96 190
+           Z"
+        fill="url(#knightBody)" stroke="url(#knightEdge)" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- Crisp Facet Shading & Cyber Eye on Knight -->
+  <path d="M 134 74 C 154 88 162 118 156 150 C 150 172 138 184 124 190 L 166 190 C 178 168 184 140 176 112 C 170 92 154 78 134 74 Z"
+        fill="#0f172a" fill-opacity="0.28"/>
+  <polygon points="104,102 116,97 112,107" fill="#0b1120"/>
+  <circle cx="110" cy="102" r="2.6" fill="#38bdf8"/>
+
+  <!-- Knight Base Pedestal -->
+  <rect x="82" y="216" width="118" height="11" rx="4" fill="#0f172a" stroke="url(#rimGrad)" stroke-width="2"/>
+  <line x1="94" y1="221.5" x2="188" y2="221.5" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7"/>
+</svg>

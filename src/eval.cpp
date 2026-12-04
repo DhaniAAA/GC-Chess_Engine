@@ -1328,8 +1328,8 @@ int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy) {
     constexpr int EVAL_CLAMP = 25000;
     const MaterialEntry* me = probe_material(board);
 
-    // 100% Pure / Hybrid NNUE (GCNNUE05): RelGeo + DrawGate handle endgames & rule50 internally
-    if (UCI::options.useNNUE && NNUE::is_loaded() && NNUE::network_version() >= 5) {
+    // 100% Pure / Hybrid NNUE (GCNNUE07): King-Bucket HalfKA + Tactical32 + DrawGate handle endgames & rule50 internally
+    if (UCI::options.useNNUE && NNUE::is_loaded()) {
         if (!board.is_nnue_cached() && alpha > -20000 && beta < 20000 && me->gamePhase >= 7) {
             int stmFast = eval_fast_classical(board, me);
             // Dragon Lazy Eval Gate (0x140004590): |fast_eval| > 500 cp AND outside [alpha + 50, beta - 50]
@@ -1374,30 +1374,6 @@ int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy) {
     if (is_bare_king_endgame(board)) {
         EvalContext ctx;
         return std::clamp(evaluate_hce(board, ctx, me->gamePhase), -EVAL_CLAMP, EVAL_CLAMP);
-    }
-
-    // Primary Evaluation: Pure Perspective NNUE (with top-engine 50-move & OCB scaling)
-    if (UCI::options.useNNUE && NNUE::is_loaded()) {
-        int score = 0;
-        if (board.is_nnue_cached()) {
-            score = board.cached_nnue_score();
-        } else {
-            if (!board.is_accumulator_computed()) {
-                const_cast<Board&>(board).refresh_accumulator();
-            }
-            score = NNUE::evaluate(board, board.accumulator());
-            board.set_nnue_cache(score);
-        }
-        int scalePct = UCI::options.nnueScale;
-        if (scalePct != 100) {
-            score = (score * scalePct) / 100 + (eval_hybrid_classical_delta(board, me->gamePhase) * (100 - scalePct)) / 100;
-        }
-        int scale = Tablebase::EndgameRules::scale_factor(board);
-        if (scale != 128) {
-            score = (score * scale) / 128;
-        }
-        constexpr int TEMPO = 12;
-        return std::clamp(score + TEMPO, -EVAL_CLAMP, EVAL_CLAMP);
     }
 
     // Fallback HCE (when UseNNUE is disabled or weights not loaded)
