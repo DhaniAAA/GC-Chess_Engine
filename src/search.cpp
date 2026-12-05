@@ -337,7 +337,7 @@ void Search::iterative_deepening(Board& board) {
         return;
     }
 
-    for (size_t i = 0; i < legalMoves.size(); ++i) {
+    for (int i = 0; i < legalMoves.size(); ++i) {
         rootMoves.push_back(RootMove(legalMoves[i].move));
     }
 
@@ -1438,7 +1438,7 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
         MoveList captures;
         MoveGen::generate_captures(board, captures);
 
-        for (size_t i = 0; i < captures.size(); ++i) {
+        for (int i = 0; i < captures.size(); ++i) {
             Move m = captures[i].move;
 
             if (previousMove != MOVE_NONE && m.to() == previousMove.to()) {
@@ -1580,10 +1580,10 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
         ++moveCount;
 
         if (rootNode && !silentMode) {
-            auto now = std::chrono::steady_clock::now();
-            int elapsed = static_cast<int>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count()
-            );
+            // auto now = std::chrono::steady_clock::now();
+            // int elapsed = static_cast<int>(
+            //     std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count()
+            // );
             // if (elapsed > 3000) {
             //     std::cout << "info depth " << depth
             //               << " currmove " << move_to_string(m)
@@ -1955,7 +1955,6 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
         }
 
         int reduction = 0;
-        bool lmrApplied = false;
 
         if (depth >= LMR_MIN_DEPTH * ONE_PLY && moveCount > 1 && !isCapture && !isPromotion &&
             (!givesCheck || (!rootNode && !pvNode && moveCount > 4))) {
@@ -1986,7 +1985,6 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
                 int halfRed = PvNode
                     ? LMRHalfTablePV[improving ? 1 : 0][std::min(depth, 127)][std::min(moveCount, 63)]
                     : LMRHalfTableNonPV[improving ? 1 : 0][std::min(depth, 127)][std::min(moveCount, 63)];
-                lmrApplied = true;
 
                 // Dragon 0x140041c03: CutNode & TT Capture Penalty (+2 half-plies)
                 if (cutNode) {
@@ -2119,7 +2117,6 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
             }
 
             reduction = LMR_CAPTURE_REDUCTION * ONE_PLY;
-            lmrApplied = true;
 
             Piece capturedPiece_lmr = board.piece_on(m.to());
             PieceType capturedPt_lmr = (capturedPiece_lmr != NO_PIECE) ? type_of(capturedPiece_lmr) : (m.is_enpassant() ? PAWN : NO_PIECE_TYPE);
@@ -2127,10 +2124,8 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
             if (captureNearKing_lmr || attacksNearKing_lmr || discTacticalAttack || isEnemyAdvPawn_lmr) {
                 reduction = 0;
-                lmrApplied = false;
             } else if (SEE::see_ge(board, m, PieceValue[PAWN])) {
                 reduction = 0;
-                lmrApplied = false;
             } else if (mp.hasMoveInfo && (mp.lastFlags & MovePicker::FLAG_SEE_GE_ZERO)) {
                 int capHistScore = captureHist.get(movedPiece, m.to(), capturedPt_lmr) / 1000;
                 reduction -= std::clamp(capHistScore, -1, 1) * ONE_PLY;
@@ -2143,7 +2138,6 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
             if (pvNode) {
                 reduction = 0;
-                lmrApplied = false;
             }
 
             reduction = std::clamp(reduction, 0, std::max(0, newDepth - 2));
@@ -2740,7 +2734,7 @@ int Search::qsearch_impl(Board& board, int alpha, int beta, int qsDepth, Square 
     if (!inCheck && qsDepth >= minCheckQsDepth) {
         MoveList quietChecks;
         MoveGen::generate_checking_moves(board, quietChecks);
-        for (size_t i = 0; i < quietChecks.size(); ++i) {
+        for (int i = 0; i < quietChecks.size(); ++i) {
             m = quietChecks[i].move;
 
             if (!MoveGen::is_legal(board, m)) {

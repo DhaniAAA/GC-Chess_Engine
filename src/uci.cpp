@@ -309,7 +309,7 @@ void UCIHandler::start_search(const SearchLimits& limits) {
         MoveGen::generate_legal(validationBoard, legalMoves);
 
         bool moveFound = false;
-        for (size_t i = 0; i < legalMoves.size(); ++i) {
+        for (int i = 0; i < legalMoves.size(); ++i) {
             Move legalMove = legalMoves[i].move;
 
             if (legalMove.from() == bestMove.from() &&

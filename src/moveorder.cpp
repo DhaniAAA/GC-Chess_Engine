@@ -671,7 +671,7 @@ Move MovePicker::next_move() {
 
                 if (moves[currentIdx - 1].score < SCORE_EQUAL_CAP) {
                     badCaptures.add(m, moves[currentIdx - 1].score - SCORE_LOSING_CAP);
-                    for (size_t k = currentIdx; k < moves.size(); ++k) {
+                    for (int k = currentIdx; k < moves.size(); ++k) {
                         if (!is_tt_move(moves[k].move)) {
                             badCaptures.add(moves[k].move, moves[k].score - SCORE_LOSING_CAP);
                         }

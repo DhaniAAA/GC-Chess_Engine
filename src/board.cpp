@@ -30,7 +30,7 @@ Board::Board(const std::string& fen) {
 }
 
 void Board::clear() {
-    std::memset(this, 0, sizeof(Board));
+    std::memset(static_cast<void*>(this), 0, sizeof(Board));
 
     for (Square s = SQ_A1; s <= SQ_H8; ++s) {
         board[s] = NO_PIECE;
@@ -106,7 +106,7 @@ void Board::move_piece(Square from, Square to) {
 void Board::set(const std::string& fen, StateInfo* si) {
     clear();
     st = si;
-    std::memset(st, 0, sizeof(StateInfo));
+    std::memset(static_cast<void*>(st), 0, sizeof(StateInfo));
     st->enPassant = SQ_NONE;
 
     std::istringstream ss(fen);
@@ -502,7 +502,7 @@ void Board::do_move(Move m, StateInfo& newSt) {
     Piece pc = piece_on(from);
     Piece captured = m.is_enpassant() ? make_piece(them, PAWN) : piece_on(to);
 
-    std::memcpy(&newSt, st, offsetof(StateInfo, accComputed));
+    std::memcpy(static_cast<void*>(&newSt), static_cast<const void*>(st), offsetof(StateInfo, accComputed));
     newSt.previous = st;
     st = &newSt;
 
@@ -726,7 +726,7 @@ void Board::undo_move(Move m) {
 }
 
 void Board::do_null_move(StateInfo& newSt) {
-    std::memcpy(&newSt, st, offsetof(StateInfo, accComputed));
+    std::memcpy(static_cast<void*>(&newSt), static_cast<const void*>(st), offsetof(StateInfo, accComputed));
     newSt.previous = st;
     st = &newSt;
     st->dirty.addCount = 0;

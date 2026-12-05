@@ -5,6 +5,7 @@
 #include "book.hpp"
 #include "tablebase.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 
 #ifdef _WIN32
@@ -28,7 +29,7 @@ std::vector<GROUP_AFFINITY> collect_processor_affinities() {
 
     HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
     auto pGetInfoEx = k32 ? reinterpret_cast<GetLogProcInfoExFn>(
-        GetProcAddress(k32, "GetLogicalProcessorInformationEx")) : nullptr;
+        reinterpret_cast<std::uintptr_t>(GetProcAddress(k32, "GetLogicalProcessorInformationEx"))) : nullptr;
 
     if (pGetInfoEx) {
         DWORD bufLen = 0;
@@ -80,7 +81,7 @@ void bind_thread_to_group(int threadId) {
 
     HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
     auto pSetGroupAff = k32 ? reinterpret_cast<SetThreadGroupAffFn>(
-        GetProcAddress(k32, "SetThreadGroupAffinity")) : nullptr;
+        reinterpret_cast<std::uintptr_t>(GetProcAddress(k32, "SetThreadGroupAffinity"))) : nullptr;
     if (!pSetGroupAff) return;
 
     const GROUP_AFFINITY& target = slots[static_cast<size_t>(threadId) % slots.size()];

@@ -371,7 +371,9 @@ public:
     static constexpr int MASK = SIZE - 1;
 
     void clear() {
-        std::memset(table, 0, sizeof(table));
+        for (auto& entry : table) {
+            entry = PawnEntry{};
+        }
     }
 
     PawnEntry* probe(Key key) {

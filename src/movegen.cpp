@@ -162,9 +162,6 @@ void MoveGen::generate_castling(const Board& board, MoveList& moves) {
         constexpr Bitboard PathOOO = (Us == WHITE) ?
             (square_bb(SQ_D1) | square_bb(SQ_C1) | square_bb(SQ_B1)) :
             (square_bb(SQ_D8) | square_bb(SQ_C8) | square_bb(SQ_B8));
-        constexpr Bitboard CheckPath = (Us == WHITE) ?
-            (square_bb(SQ_D1) | square_bb(SQ_C1)) :
-            (square_bb(SQ_D8) | square_bb(SQ_C8));
 
         if (!(occupied & PathOOO)) {
             constexpr Square D_sq = (Us == WHITE) ? SQ_D1 : SQ_D8;
@@ -336,7 +333,6 @@ void MoveGen::generate_checking_moves(const Board& board, MoveList& moves) {
     pawns &= ~rank7;
 
     Direction push = pawn_push(us);
-    Bitboard rank3 = (us == WHITE) ? RANK_3_BB : RANK_6_BB;
 
     while (pawns) {
         Square from = pop_lsb(pawns);

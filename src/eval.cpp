@@ -1023,7 +1023,7 @@ EvalScore eval_pawn_levers(const Board& board, Color c, EvalContext& ctx) {
     return score;
 }
 
-EvalScore eval_minor_coordination(const Board& board, Color c, EvalContext& ctx) {
+EvalScore eval_minor_coordination(const Board& board, Color c, [[maybe_unused]] EvalContext& ctx) {
     EvalScore score;
     [[maybe_unused]] Color enemy = ~c;
 
