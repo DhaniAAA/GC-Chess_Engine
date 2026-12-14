@@ -1326,40 +1326,55 @@ int evaluate(const Board& board, int alpha, int beta, bool* outIsLazy) {
     PROFILE_SCOPE("Eval::evaluate");
     if (outIsLazy) *outIsLazy = false;
     constexpr int EVAL_CLAMP = 25000;
-    const MaterialEntry* me = probe_material(board);
+    constexpr int TEMPO = 12;
 
-    // 100% Pure / Hybrid NNUE (GCNNUE07): King-Bucket HalfKA + Tactical32 + DrawGate handle endgames & rule50 internally
+    // 100% Pure / Hybrid NNUE (GCNNUE07/08): King-Bucket HalfKA + Threat + Tactical32 + DrawGate handle endgames & rule50 internally
     if (UCI::options.useNNUE && NNUE::is_loaded()) {
-        if (!board.is_nnue_cached() && alpha > -20000 && beta < 20000 && me->gamePhase >= 7) {
-            int stmFast = eval_fast_classical(board, me);
-            // Dragon Lazy Eval Gate (0x140004590): |fast_eval| > 500 cp AND outside [alpha + 50, beta - 50]
-            constexpr int LAZY_THRESHOLD = 500;
-            constexpr int LAZY_WINDOW_MARGIN = 50;
-            if (std::abs(stmFast) > LAZY_THRESHOLD &&
-                (stmFast < alpha + LAZY_WINDOW_MARGIN || stmFast > beta - LAZY_WINDOW_MARGIN)) {
-                if (outIsLazy) *outIsLazy = true;
-                return std::clamp(stmFast, -EVAL_CLAMP, EVAL_CLAMP);
-            }
-        }
-        int nnueRaw = 0;
+        const int scalePct = UCI::options.nnueScale;
         if (board.is_nnue_cached()) {
-            nnueRaw = board.cached_nnue_score();
-        } else {
-            if (!board.is_accumulator_computed()) {
-                const_cast<Board&>(board).refresh_accumulator();
+            int score = board.cached_nnue_score();
+            if (scalePct < 100) {
+                const MaterialEntry* me = probe_material(board);
+                score = (score * scalePct) / 100 +
+                        (eval_hybrid_classical_delta(board, me->gamePhase) * (100 - scalePct)) / 100;
             }
-            nnueRaw = NNUE::evaluate(board, board.accumulator());
-            board.set_nnue_cache(nnueRaw);
+            return std::clamp(score + TEMPO, -EVAL_CLAMP, EVAL_CLAMP);
         }
-        int scalePct = UCI::options.nnueScale;
-        int score = (scalePct == 100) ? nnueRaw : (nnueRaw * scalePct) / 100;
+
+        const MaterialEntry* me = nullptr;
+        if (alpha > -20000 && beta < 20000) {
+            me = probe_material(board);
+            if (me->gamePhase >= 7) {
+                int stmFast = eval_fast_classical(board, me);
+                // Dragon Lazy Eval Gate (0x140004590): |fast_eval| > 500 cp AND outside [alpha + 50, beta - 50]
+                constexpr int LAZY_THRESHOLD = 500;
+                constexpr int LAZY_WINDOW_MARGIN = 50;
+                if (std::abs(stmFast) > LAZY_THRESHOLD &&
+                    (stmFast < alpha + LAZY_WINDOW_MARGIN || stmFast > beta - LAZY_WINDOW_MARGIN)) {
+                    if (outIsLazy) *outIsLazy = true;
+                    return std::clamp(stmFast, -EVAL_CLAMP, EVAL_CLAMP);
+                }
+            }
+        }
+
+        if (!board.is_accumulator_computed()) {
+            const_cast<Board&>(board).refresh_accumulator();
+        }
+        double drawProb = 0.0;
+        int nnueRaw = NNUE::evaluate(board, board.accumulator(), &drawProb);
+        uint8_t drawPct = static_cast<uint8_t>(std::clamp(static_cast<int>(drawProb * 100.0 + 0.5), 0, 100));
+        board.set_nnue_cache(nnueRaw, drawPct);
+
+        int score = nnueRaw;
         if (scalePct < 100) {
-            int classicalDelta = eval_hybrid_classical_delta(board, me->gamePhase);
-            score += (classicalDelta * (100 - scalePct)) / 100;
+            if (!me) me = probe_material(board);
+            score = (nnueRaw * scalePct) / 100 +
+                    (eval_hybrid_classical_delta(board, me->gamePhase) * (100 - scalePct)) / 100;
         }
-        constexpr int TEMPO = 12;
         return std::clamp(score + TEMPO, -EVAL_CLAMP, EVAL_CLAMP);
     }
+
+    const MaterialEntry* me = probe_material(board);
 
     if (me->isKnownDraw) {
         return 0;

@@ -169,6 +169,7 @@ void Board::set(const std::string& fen, StateInfo* si) {
     set_state(si);
 
     st->nnueCached = false;
+    st->nnueDrawPct = 0;
     st->nnueScore = 0;
     if (NNUE::is_loaded()) {
         NNUE::refresh_accumulator(*this, st->accumulator);
@@ -602,6 +603,7 @@ void Board::do_move(Move m, StateInfo& newSt) {
 
     st->accComputed = false;
     st->nnueCached = false;
+    st->nnueDrawPct = 0;
     st->dirty.refreshMask = 0;
     if (NNUE::is_loaded()) {
         int addCount = 0, remCount = 0;

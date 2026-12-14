@@ -23,19 +23,21 @@ OPPONENT_ELO = {
     "senpai": 2650,
     "laser": 2807,
     "wahoo": 2982,
+    "carp": 3087,
+    "weiss": 3221,
 }
 
 def get_opponent_elo(opponent_name):
     """Get estimated CCRL ELO for opponent engine."""
     name_lower = opponent_name.lower()
 
-    for key in sorted(OPPONENT_ELO, key=len, reverse=True):
-        if key in name_lower:
-            return OPPONENT_ELO[key]
-
     elo_match = re.search(r'elo[-_\s]*(\d{3,4})', name_lower)
     if elo_match:
         return int(elo_match.group(1))
+
+    for key in sorted(OPPONENT_ELO, key=len, reverse=True):
+        if key in name_lower:
+            return OPPONENT_ELO[key]
 
     if not sys.stdin.isatty():
         print(f"  Unknown opponent: {opponent_name} (defaulting to 2000)")
@@ -197,12 +199,11 @@ def main():
     print("=" * 65)
     print()
     print("Benchmark reference:")
-    print("  - Raphael 1.7.6      : ~1970 ELO")
-    print("  - Rustic 3.99        : ~2050 ELO")
-    print("  - ShenYu 2.0         : ~2271 ELO")
-    print("  - MinimalChess 0.6   : ~2334 ELO")
     print("  - Senpai 2.0         : ~2650 ELO")
     print("  - Wahoo 4.0.0        : ~2982 ELO")
+    print("  - Carp 2.0.0         : ~3087 ELO")
+    print("  - Weiss 2.0          : ~3221 ELO")
+    print("  - Laser 1.7          : ~3250 ELO")
     print()
     print("Rating Lists Reference: https://computerchess.org.uk/ccrl/")
 

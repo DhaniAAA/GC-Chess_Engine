@@ -27,6 +27,7 @@ struct PositionEntry {
     std::string fen;
     int whiteScore;
     int pieceCount;
+    double weight;
 };
 
 static std::string strip_quotes(const std::string& s) {
@@ -53,7 +54,13 @@ static bool parse_seed_or_relabel_line(const std::string& raw, std::string& outF
     if (p1 != std::string::npos) {
         outFen = trim_copy(line.substr(0, p1));
         size_t p2 = line.find('|', p1 + 1);
-        std::string wdlTok = (p2 != std::string::npos) ? trim_copy(line.substr(p2 + 1)) : trim_copy(line.substr(p1 + 1));
+        std::string wdlTok;
+        if (p2 != std::string::npos) {
+            size_t p3 = line.find('|', p2 + 1);
+            wdlTok = (p3 != std::string::npos) ? trim_copy(line.substr(p2 + 1, p3 - p2 - 1)) : trim_copy(line.substr(p2 + 1));
+        } else {
+            wdlTok = trim_copy(line.substr(p1 + 1));
+        }
         if (!wdlTok.empty()) {
             try {
                 outWdl = std::stod(wdlTok);
@@ -246,7 +253,13 @@ bool play_game(const Config& config, std::mt19937_64& rng, Search& searcher,
                      (pieceCount >= config.minPieces);
 
         if (quiet) {
-            outPositions.push_back({ board.fen(), whiteScore, pieceCount });
+            double w = 1.0;
+            if (config.emitWeight) {
+                int staticScore = Eval::evaluate(board);
+                int tacDiff = std::abs(bestScore - staticScore);
+                w = 1.0 + std::min(2.0, static_cast<double>(tacDiff) / 150.0);
+            }
+            outPositions.push_back({ board.fen(), whiteScore, pieceCount, w });
         }
 
         // 4. Execute Move on Board
@@ -439,6 +452,11 @@ void run_relabel(const Config& config) {
                         std::ostringstream oss;
                         oss << items[idx].fen << " | " << whiteScore << " | "
                             << std::fixed << std::setprecision(2) << wdl;
+                        if (config.emitWeight) {
+                            int staticScore = Eval::evaluate(board);
+                            double sw = 1.0 + std::min(2.0, static_cast<double>(std::abs(bestScore - staticScore)) / 150.0);
+                            oss << " | " << std::setprecision(2) << sw;
+                        }
                         localLines.push_back(oss.str());
                         if (localLines.size() >= 256) {
                             flushLocal();
@@ -557,7 +575,11 @@ void run(const Config& config) {
                         }
 
                         outFile << entry.fen << " | " << entry.whiteScore << " | "
-                                << std::fixed << std::setprecision(1) << wdl << "\n";
+                                << std::fixed << std::setprecision(1) << wdl;
+                        if (config.emitWeight) {
+                            outFile << " | " << std::setprecision(2) << entry.weight;
+                        }
+                        outFile << "\n";
                         if (isMid) ++savedMid;
                         else if (isPracEg) ++savedPracEg;
                         else ++savedLateEg;
@@ -616,6 +638,8 @@ void run_cli(std::istringstream& is) {
             config.egDelay = true;
         } else if (token == "egdelay") {
             config.egDelay = true;
+        } else if (token == "tweight" || token == "weights") {
+            config.emitWeight = true;
         } else if (token == "minov") {
             is >> config.minOverlay;
         } else if (token == "games") {

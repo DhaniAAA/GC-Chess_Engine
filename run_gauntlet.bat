@@ -1,5 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
+cd /d "%~dp0"
 REM ============================================================================
 REM Gauntlet Testing & ELO Estimation Script for GC-Engine
 REM ============================================================================
@@ -13,8 +14,13 @@ REM --- Konfigurasi Utama ---
 set ENGINE_TEST=output\main.exe
 set HASH=64
 set ENGINE_THREADS=1
-set THREADS=4
-set GAMES_PER_OPPONENT=10
+set THREADS=2
+if defined NUMBER_OF_PROCESSORS (
+    set /a THREADS=%NUMBER_OF_PROCESSORS%/2
+    if !THREADS! LSS 1 set THREADS=1
+    if !THREADS! GTR 4 set THREADS=4
+)
+set GAMES_PER_OPPONENT=20
 set TC=5+0.1
 set CUTECHESS=cutechess\cutechess-cli.exe
 set OPPONENT_DIR=engines
@@ -73,7 +79,7 @@ echo =====================================================================
 echo.
 
 REM Hapus PGN hasil pertandingan lama jika ada
-del /q "results_vs_*.pgn" temp_results.txt 2>nul
+del /q "results_vs_*.pgn" 2>nul
 
 for %%O in (%OPPONENT_DIR%\*.exe) do (
     set "OPPONENT_NAME=%%~nO"
@@ -85,18 +91,17 @@ for %%O in (%OPPONENT_DIR%\*.exe) do (
     echo Target : %GAMES_PER_OPPONENT% games - TC: %TC% - Concurrency: %THREADS%
     echo =====================================================================
 
-    REM Deteksi protokol: TSCP memakai xboard, engine modern memakai uci
+    REM Deteksi protokol: TSCP memakai xboard, engine UCI modern memakai uci + Hash/Threads
     set "PROTO=uci"
-    set "OPP_OPT=option.Hash=%HASH%"
+    set "OPP_OPT=option.Hash=%HASH% option.Threads=%ENGINE_THREADS%"
     echo !OPPONENT_NAME! | findstr /i "tscp" >nul
     if !errorlevel! equ 0 (
         set "PROTO=xboard"
         set "OPP_OPT="
     )
 
-    "%CUTECHESS%" -engine name="GC-Engine" cmd="%ENGINE_TEST%" proto=uci option.Hash=%HASH% option.Threads=%ENGINE_THREADS% option.OwnBook=false -engine name="!OPPONENT_NAME!" cmd="!OPPONENT_PATH!" proto=!PROTO! !OPP_OPT! -each tc=%TC% -games %GAMES_PER_OPPONENT% -repeat %OPENING_FLAG% -concurrency %THREADS% -recover -draw movenumber=40 movecount=8 score=10 -resign movecount=4 score=700 -pgnout "results_vs_!OPPONENT_NAME!.pgn" -ratinginterval 5 > temp_results.txt 2>&1
+    "%CUTECHESS%" -engine name="GC-Engine" cmd="%ENGINE_TEST%" proto=uci option.Hash=%HASH% option.Threads=%ENGINE_THREADS% option.OwnBook=false -engine name="!OPPONENT_NAME!" cmd="!OPPONENT_PATH!" proto=!PROTO! !OPP_OPT! -each tc=%TC% -games %GAMES_PER_OPPONENT% -repeat %OPENING_FLAG% -concurrency %THREADS% -recover -draw movenumber=40 movecount=8 score=10 -resign movecount=4 score=700 -pgnout "results_vs_!OPPONENT_NAME!.pgn" -ratinginterval 5
     set "MATCH_ERR=!errorlevel!"
-    type temp_results.txt
 
     if not "!MATCH_ERR!"=="0" (
         echo [WARN] cutechess-cli keluar dengan kode !MATCH_ERR! untuk !OPPONENT_NAME!.
@@ -113,14 +118,17 @@ echo                     SELURUH PERTANDINGAN SELESAI
 echo =====================================================================
 echo.
 
-if exist temp_results.txt del temp_results.txt
-
 REM Jalankan kalkulator ELO otomatis
 where python >nul 2>&1
-if errorlevel 1 (
-    echo [WARN] Python tidak ditemukan di PATH. Jalankan manual: python calculate_elo.py
-) else (
+if not errorlevel 1 (
     python calculate_elo.py
+) else (
+    where py >nul 2>&1
+    if not errorlevel 1 (
+        py calculate_elo.py
+    ) else (
+        echo [WARN] Python tidak ditemukan di PATH. Jalankan manual: python calculate_elo.py
+    )
 )
 
 echo.

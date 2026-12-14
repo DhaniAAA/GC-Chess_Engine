@@ -21,7 +21,7 @@ EngineOptions options;
 
 const std::string ENGINE_NAME = "GC-Engine";
 const std::string ENGINE_AUTHOR = "Dhani";
-const std::string ENGINE_VERSION = "1.3.0";
+const std::string ENGINE_VERSION = "1.4.0";
 
 static StateInfo stateInfoStack[512];
 static int stateStackIdx = 0;
@@ -589,13 +589,22 @@ void UCIHandler::cmd_d() {
 void UCIHandler::cmd_eval() {
     int finalEval = Eval::evaluate(board);
     if (options.useNNUE && NNUE::is_loaded()) {
-        std::cout << "Evaluation Method: 100% Pure GCNNUE07 (King-Bucket HalfKA + PSQT + 8-Bucket Deep MLP + DrawGate)" << std::endl;
+        int ver = NNUE::network_version();
+        if (ver >= 8) {
+            std::cout << "Evaluation Method: 100% Pure GCNNUE08 (HalfKA + Threat1536 + PSQT16 + Sparse 16x64 Deep MLP + DrawGate)" << std::endl;
+        } else {
+            std::cout << "Evaluation Method: 100% Pure GCNNUE07 (King-Bucket HalfKA + PSQT + 8-Bucket Deep MLP + DrawGate)" << std::endl;
+        }
         std::cout << "NNUE Model File  : " << options.evalFile << std::endl;
         if (!board.is_accumulator_computed()) {
             const_cast<Board&>(board).refresh_accumulator();
         }
-        int rawScore = NNUE::evaluate(board, board.accumulator());
+        double drawProb = 0.0;
+        int rawScore = NNUE::evaluate(board, board.accumulator(), &drawProb);
         std::cout << "Raw NNUE Score   : " << rawScore << " cp" << std::endl;
+        if (ver >= 8) {
+            std::cout << "Draw Probability : " << std::fixed << std::setprecision(1) << (drawProb * 100.0) << "%" << std::dec << std::endl;
+        }
         std::cout << "Final Evaluation : " << finalEval << " cp (side to move: "
                   << (board.side_to_move() == WHITE ? "white" : "black") << ")" << std::endl;
         return;

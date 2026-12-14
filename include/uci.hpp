@@ -27,7 +27,7 @@ struct EngineOptions {
     bool useNNUE = true;
     std::string evalFile = "gc.nnue";
     int selectivity = 150;
-    int reduction = -35;
+    int reduction = 10;
     int nnueScale = 100;
 
     int contempt = 20;

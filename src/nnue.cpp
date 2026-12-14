@@ -23,32 +23,54 @@ struct Mlp1UnsafePair {
     int8_t w1;
 };
 
-// GCNNUE07 weights (King-Bucket HalfKA + PSQT + 8-Bucket Deep MLP)
+// Runtime weights (GCNNUE07 legacy + GCNNUE08 active)
 alignas(32) int16_t v7FtWeights[KB_FEATURE_COUNT][HIDDEN_SIZE];
 alignas(32) int16_t featureBiases[HIDDEN_SIZE];
+alignas(32) int8_t  v8ThreatWeights[THREAT_FEATURES][HIDDEN_SIZE];
 alignas(32) int32_t v7PsqtWeights[KB_FEATURE_COUNT][OUTPUT_BUCKETS];
-alignas(32) int8_t  v7Fc1Weights[OUTPUT_BUCKETS][MLP_HIDDEN][L1_INPUT_SIZE];
-alignas(32) static int8_t v7Fc1SafeWeights[OUTPUT_BUCKETS][MLP_HIDDEN][L1_INPUT_SIZE];
-alignas(32) int32_t v7Fc1Biases[OUTPUT_BUCKETS][MLP_HIDDEN];
-alignas(32) int8_t  v7Fc2Weights[OUTPUT_BUCKETS][MLP_HIDDEN][MLP_HIDDEN];
-alignas(32) static int8_t v7Fc2SafeWeights[OUTPUT_BUCKETS][MLP_HIDDEN][MLP_HIDDEN];
-alignas(32) int32_t v7Fc2Biases[OUTPUT_BUCKETS][MLP_HIDDEN];
-alignas(32) int16_t v7OutVWeights[OUTPUT_BUCKETS][MLP_HIDDEN];
-int32_t v7OutVBiases[OUTPUT_BUCKETS];
-alignas(32) int16_t v7OutDWeights[OUTPUT_BUCKETS][MLP_HIDDEN];
-int32_t v7OutDBiases[OUTPUT_BUCKETS];
-alignas(32) static float v7OutVWeightsF32[OUTPUT_BUCKETS][MLP_HIDDEN];
-alignas(32) static float v7OutDWeightsF32[OUTPUT_BUCKETS][MLP_HIDDEN];
-static std::vector<Mlp1UnsafePair> v7Fc1UnsafePairs[OUTPUT_BUCKETS];
-static std::vector<Mlp1UnsafePair> v7Fc2UnsafePairs[OUTPUT_BUCKETS];
 
-template<int Cols>
-static void build_safe_table_cols(const int8_t (&src)[MLP_HIDDEN][Cols],
-                                  int8_t (&dstSafe)[MLP_HIDDEN][Cols],
+// GCNNUE07 tables
+alignas(32) int8_t  v7Fc1Weights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN][L1_INPUT_SIZE];
+alignas(32) static int8_t v7Fc1SafeWeights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN][L1_INPUT_SIZE];
+alignas(32) int32_t v7Fc1Biases[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+alignas(32) int8_t  v7Fc2Weights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN][V7_MLP_HIDDEN];
+alignas(32) static int8_t v7Fc2SafeWeights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN][V7_MLP_HIDDEN];
+alignas(32) int32_t v7Fc2Biases[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+alignas(32) int16_t v7OutVWeights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+int32_t v7OutVBiases[V7_OUTPUT_BUCKETS];
+alignas(32) int16_t v7OutDWeights[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+int32_t v7OutDBiases[V7_OUTPUT_BUCKETS];
+alignas(32) static float v7OutVWeightsF32[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+alignas(32) static float v7OutDWeightsF32[V7_OUTPUT_BUCKETS][V7_MLP_HIDDEN];
+static std::vector<Mlp1UnsafePair> v7Fc1UnsafePairs[V7_OUTPUT_BUCKETS];
+static std::vector<Mlp1UnsafePair> v7Fc2UnsafePairs[V7_OUTPUT_BUCKETS];
+
+// GCNNUE08 tables (Sparse/Dense adaptive FC1 + 64-hidden MLP)
+alignas(32) int8_t  v8Fc1Weights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN][L1_INPUT_SIZE];
+alignas(32) static int8_t v8Fc1PackedSafe[V8_OUTPUT_BUCKETS][NNZ_CHUNKS_L1][V8_MLP_HIDDEN][4];
+#if !(defined(__AVX512VNNI__) && defined(__AVX512VL__))
+alignas(32) static int8_t v8Fc1SafeWeights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN][L1_INPUT_SIZE];
+#endif
+alignas(32) int32_t v8Fc1Biases[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+alignas(32) int8_t  v8Fc2Weights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN][V8_MLP_HIDDEN];
+alignas(32) static int8_t v8Fc2SafeWeights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN][V8_MLP_HIDDEN];
+alignas(32) int32_t v8Fc2Biases[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+alignas(32) int16_t v8OutVWeights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+int32_t v8OutVBiases[V8_OUTPUT_BUCKETS];
+alignas(32) int16_t v8OutDWeights[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+int32_t v8OutDBiases[V8_OUTPUT_BUCKETS];
+alignas(32) static float v8OutVWeightsF32[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+alignas(32) static float v8OutDWeightsF32[V8_OUTPUT_BUCKETS][V8_MLP_HIDDEN];
+static std::vector<Mlp1UnsafePair> v8Fc1UnsafePairs[V8_OUTPUT_BUCKETS];
+static std::vector<Mlp1UnsafePair> v8Fc2UnsafePairs[V8_OUTPUT_BUCKETS];
+
+template<int Rows, int Cols>
+static void build_safe_table_cols(const int8_t (&src)[Rows][Cols],
+                                  int8_t (&dstSafe)[Rows][Cols],
                                   std::vector<Mlp1UnsafePair>& unsafeOut) {
     std::memcpy(dstSafe, src, sizeof(dstSafe));
     unsafeOut.clear();
-    for (int r = 0; r < MLP_HIDDEN; ++r) {
+    for (int r = 0; r < Rows; ++r) {
         for (int c = 0; c < Cols; c += 2) {
             int w0 = static_cast<int>(src[r][c]);
             int w1 = static_cast<int>(src[r][c + 1]);
@@ -60,6 +82,37 @@ static void build_safe_table_cols(const int8_t (&src)[MLP_HIDDEN][Cols],
                 unsafeOut.push_back({static_cast<uint16_t>(r), static_cast<uint16_t>(c),
                                      static_cast<int8_t>(w0), static_cast<int8_t>(w1)});
             }
+        }
+    }
+}
+
+static void pack_fc1_bucket_v8(int b) {
+    std::memset(v8Fc1PackedSafe[b], 0, sizeof(v8Fc1PackedSafe[b]));
+#if !(defined(__AVX512VNNI__) && defined(__AVX512VL__))
+    std::memcpy(v8Fc1SafeWeights[b], v8Fc1Weights[b], sizeof(v8Fc1SafeWeights[b]));
+#endif
+    v8Fc1UnsafePairs[b].clear();
+    for (int r = 0; r < V8_MLP_HIDDEN; ++r) {
+        for (int c = 0; c < L1_INPUT_SIZE; c += 2) {
+            int chunk = c >> 2;
+            int lane  = c & 3;
+            int8_t w0 = v8Fc1Weights[b][r][c];
+            int8_t w1 = v8Fc1Weights[b][r][c + 1];
+#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+            v8Fc1PackedSafe[b][chunk][r][lane]     = w0;
+            v8Fc1PackedSafe[b][chunk][r][lane + 1] = w1;
+#else
+            int maxPos = (w0 > 0 ? w0 : 0) + (w1 > 0 ? w1 : 0);
+            int minNeg = (w0 < 0 ? w0 : 0) + (w1 < 0 ? w1 : 0);
+            if (QA * maxPos > 32767 || QA * minNeg < -32768) {
+                v8Fc1UnsafePairs[b].push_back({static_cast<uint16_t>(r), static_cast<uint16_t>(c), w0, w1});
+                v8Fc1SafeWeights[b][r][c] = 0;
+                v8Fc1SafeWeights[b][r][c + 1] = 0;
+            } else {
+                v8Fc1PackedSafe[b][chunk][r][lane]     = w0;
+                v8Fc1PackedSafe[b][chunk][r][lane + 1] = w1;
+            }
+#endif
         }
     }
 }
@@ -93,9 +146,10 @@ int network_version() {
 
 void init() {
     networkLoaded = false;
-    networkVersion = 7;
+    networkVersion = 8;
     std::memset(featureBiases, 0, sizeof(featureBiases));
     std::memset(v7FtWeights, 0, sizeof(v7FtWeights));
+    std::memset(v8ThreatWeights, 0, sizeof(v8ThreatWeights));
     std::memset(v7PsqtWeights, 0, sizeof(v7PsqtWeights));
     std::memset(v7Fc1Weights, 0, sizeof(v7Fc1Weights));
     std::memset(v7Fc1SafeWeights, 0, sizeof(v7Fc1SafeWeights));
@@ -109,9 +163,28 @@ void init() {
     std::memset(v7OutDBiases, 0, sizeof(v7OutDBiases));
     std::memset(v7OutVWeightsF32, 0, sizeof(v7OutVWeightsF32));
     std::memset(v7OutDWeightsF32, 0, sizeof(v7OutDWeightsF32));
-    for (int b = 0; b < OUTPUT_BUCKETS; ++b) {
+    for (int b = 0; b < V7_OUTPUT_BUCKETS; ++b) {
         v7Fc1UnsafePairs[b].clear();
         v7Fc2UnsafePairs[b].clear();
+    }
+    std::memset(v8Fc1Weights, 0, sizeof(v8Fc1Weights));
+    std::memset(v8Fc1PackedSafe, 0, sizeof(v8Fc1PackedSafe));
+#if !(defined(__AVX512VNNI__) && defined(__AVX512VL__))
+    std::memset(v8Fc1SafeWeights, 0, sizeof(v8Fc1SafeWeights));
+#endif
+    std::memset(v8Fc1Biases, 0, sizeof(v8Fc1Biases));
+    std::memset(v8Fc2Weights, 0, sizeof(v8Fc2Weights));
+    std::memset(v8Fc2SafeWeights, 0, sizeof(v8Fc2SafeWeights));
+    std::memset(v8Fc2Biases, 0, sizeof(v8Fc2Biases));
+    std::memset(v8OutVWeights, 0, sizeof(v8OutVWeights));
+    std::memset(v8OutVBiases, 0, sizeof(v8OutVBiases));
+    std::memset(v8OutDWeights, 0, sizeof(v8OutDWeights));
+    std::memset(v8OutDBiases, 0, sizeof(v8OutDBiases));
+    std::memset(v8OutVWeightsF32, 0, sizeof(v8OutVWeightsF32));
+    std::memset(v8OutDWeightsF32, 0, sizeof(v8OutDWeightsF32));
+    for (int b = 0; b < V8_OUTPUT_BUCKETS; ++b) {
+        v8Fc1UnsafePairs[b].clear();
+        v8Fc2UnsafePairs[b].clear();
     }
     ++networkEpoch;
 }
@@ -158,13 +231,6 @@ struct MemStreambuf : std::streambuf {
 } // namespace
 
 static bool load_eval_stream(std::istream& file, std::streampos fileSize, const std::string& resolvedPath) {
-    if (fileSize != static_cast<std::streampos>(EXPECTED_FILE_SIZE_V7)) {
-        std::cerr << "info string NNUE file size mismatch: expected " << EXPECTED_FILE_SIZE_V7
-                  << " bytes (GCNNUE07), got " << fileSize << " bytes" << std::endl;
-        networkLoaded = false;
-        return false;
-    }
-
     char magic[8];
     if (!file.read(magic, 8)) {
         std::cerr << "info string NNUE failed reading magic header from: " << resolvedPath << std::endl;
@@ -172,8 +238,63 @@ static bool load_eval_stream(std::istream& file, std::streampos fileSize, const 
         return false;
     }
 
+    if (std::memcmp(magic, "GCNNUE08", 8) == 0) {
+        if (fileSize != static_cast<std::streampos>(EXPECTED_FILE_SIZE_V8)) {
+            std::cerr << "info string NNUE file size mismatch: expected " << EXPECTED_FILE_SIZE_V8
+                      << " bytes (GCNNUE08), got " << fileSize << " bytes" << std::endl;
+            networkLoaded = false;
+            return false;
+        }
+        int32_t meta[8] = {0};
+        if (!file.read(reinterpret_cast<char*>(meta), sizeof(meta)) ||
+            meta[0] != QA || meta[1] != QB || meta[2] != KING_BUCKETS ||
+            meta[3] != THREAT_FEATURES || meta[4] != HIDDEN_SIZE ||
+            meta[5] != V8_OUTPUT_BUCKETS || meta[6] != L1_INPUT_SIZE || meta[7] != V8_MLP_HIDDEN) {
+            std::cerr << "info string GCNNUE08 metadata mismatch" << std::endl;
+            networkLoaded = false;
+            return false;
+        }
+        if (!file.read(reinterpret_cast<char*>(v7FtWeights), sizeof(v7FtWeights)) ||
+            !file.read(reinterpret_cast<char*>(featureBiases), sizeof(featureBiases)) ||
+            !file.read(reinterpret_cast<char*>(v8ThreatWeights), sizeof(v8ThreatWeights)) ||
+            !file.read(reinterpret_cast<char*>(v7PsqtWeights), sizeof(v7PsqtWeights)) ||
+            !file.read(reinterpret_cast<char*>(v8Fc1Weights), sizeof(v8Fc1Weights)) ||
+            !file.read(reinterpret_cast<char*>(v8Fc1Biases), sizeof(v8Fc1Biases)) ||
+            !file.read(reinterpret_cast<char*>(v8Fc2Weights), sizeof(v8Fc2Weights)) ||
+            !file.read(reinterpret_cast<char*>(v8Fc2Biases), sizeof(v8Fc2Biases)) ||
+            !file.read(reinterpret_cast<char*>(v8OutVWeights), sizeof(v8OutVWeights)) ||
+            !file.read(reinterpret_cast<char*>(v8OutVBiases), sizeof(v8OutVBiases)) ||
+            !file.read(reinterpret_cast<char*>(v8OutDWeights), sizeof(v8OutDWeights)) ||
+            !file.read(reinterpret_cast<char*>(v8OutDBiases), sizeof(v8OutDBiases))) {
+            std::cerr << "info string GCNNUE08 failed reading weights payload" << std::endl;
+            networkLoaded = false;
+            return false;
+        }
+        for (int b = 0; b < V8_OUTPUT_BUCKETS; ++b) {
+            pack_fc1_bucket_v8(b);
+            build_safe_table_cols<V8_MLP_HIDDEN, V8_MLP_HIDDEN>(v8Fc2Weights[b], v8Fc2SafeWeights[b], v8Fc2UnsafePairs[b]);
+            for (int r = 0; r < V8_MLP_HIDDEN; ++r) {
+                v8OutVWeightsF32[b][r] = static_cast<float>(v8OutVWeights[b][r]);
+                v8OutDWeightsF32[b][r] = static_cast<float>(v8OutDWeights[b][r]);
+            }
+        }
+        ++networkEpoch;
+        networkVersion = 8;
+        networkLoaded = true;
+        std::cout << "info string NNUE loaded successfully: " << resolvedPath
+                  << " (GCNNUE08 HalfKA + Threat1536 + PSQT16 + Sparse 16x64 Deep MLP + DrawGate)" << std::endl;
+        return true;
+    }
+
     if (std::memcmp(magic, "GCNNUE07", 8) != 0) {
-        std::cerr << "info string NNUE invalid magic header: expected 'GCNNUE07'" << std::endl;
+        std::cerr << "info string NNUE invalid magic header: expected 'GCNNUE08' or 'GCNNUE07'" << std::endl;
+        networkLoaded = false;
+        return false;
+    }
+
+    if (fileSize != static_cast<std::streampos>(EXPECTED_FILE_SIZE_V7)) {
+        std::cerr << "info string NNUE file size mismatch: expected " << EXPECTED_FILE_SIZE_V7
+                  << " bytes (GCNNUE07), got " << fileSize << " bytes" << std::endl;
         networkLoaded = false;
         return false;
     }
@@ -181,14 +302,15 @@ static bool load_eval_stream(std::istream& file, std::streampos fileSize, const 
     int32_t meta[6] = {0, 0, 0, 0, 0, 0};
     if (!file.read(reinterpret_cast<char*>(meta), sizeof(meta)) ||
         meta[0] != QA || meta[1] != QB || meta[2] != KING_BUCKETS ||
-        meta[3] != HIDDEN_SIZE || meta[4] != L1_INPUT_SIZE || meta[5] != MLP_HIDDEN) {
+        meta[3] != HIDDEN_SIZE || meta[4] != L1_INPUT_SIZE || meta[5] != V7_MLP_HIDDEN) {
         std::cerr << "info string GCNNUE07 metadata mismatch" << std::endl;
         networkLoaded = false;
         return false;
     }
+    std::vector<int32_t> tmpV7Psqt(static_cast<size_t>(KB_FEATURE_COUNT) * V7_OUTPUT_BUCKETS);
     if (!file.read(reinterpret_cast<char*>(v7FtWeights), sizeof(v7FtWeights)) ||
         !file.read(reinterpret_cast<char*>(featureBiases), sizeof(featureBiases)) ||
-        !file.read(reinterpret_cast<char*>(v7PsqtWeights), sizeof(v7PsqtWeights)) ||
+        !file.read(reinterpret_cast<char*>(tmpV7Psqt.data()), tmpV7Psqt.size() * sizeof(int32_t)) ||
         !file.read(reinterpret_cast<char*>(v7Fc1Weights), sizeof(v7Fc1Weights)) ||
         !file.read(reinterpret_cast<char*>(v7Fc1Biases), sizeof(v7Fc1Biases)) ||
         !file.read(reinterpret_cast<char*>(v7Fc2Weights), sizeof(v7Fc2Weights)) ||
@@ -201,10 +323,17 @@ static bool load_eval_stream(std::istream& file, std::streampos fileSize, const 
         networkLoaded = false;
         return false;
     }
-    for (int b = 0; b < OUTPUT_BUCKETS; ++b) {
-        build_safe_table_cols<L1_INPUT_SIZE>(v7Fc1Weights[b], v7Fc1SafeWeights[b], v7Fc1UnsafePairs[b]);
-        build_safe_table_cols<MLP_HIDDEN>(v7Fc2Weights[b], v7Fc2SafeWeights[b], v7Fc2UnsafePairs[b]);
-        for (int r = 0; r < MLP_HIDDEN; ++r) {
+    std::memset(v8ThreatWeights, 0, sizeof(v8ThreatWeights));
+    std::memset(v7PsqtWeights, 0, sizeof(v7PsqtWeights));
+    for (int f = 0; f < KB_FEATURE_COUNT; ++f) {
+        for (int b = 0; b < V7_OUTPUT_BUCKETS; ++b) {
+            v7PsqtWeights[f][b] = tmpV7Psqt[static_cast<size_t>(f) * V7_OUTPUT_BUCKETS + b];
+        }
+    }
+    for (int b = 0; b < V7_OUTPUT_BUCKETS; ++b) {
+        build_safe_table_cols<V7_MLP_HIDDEN, L1_INPUT_SIZE>(v7Fc1Weights[b], v7Fc1SafeWeights[b], v7Fc1UnsafePairs[b]);
+        build_safe_table_cols<V7_MLP_HIDDEN, V7_MLP_HIDDEN>(v7Fc2Weights[b], v7Fc2SafeWeights[b], v7Fc2UnsafePairs[b]);
+        for (int r = 0; r < V7_MLP_HIDDEN; ++r) {
             v7OutVWeightsF32[b][r] = static_cast<float>(v7OutVWeights[b][r]);
             v7OutDWeightsF32[b][r] = static_cast<float>(v7OutDWeights[b][r]);
         }
@@ -273,10 +402,12 @@ static inline void add_sub_v7_acc_psqt(int16_t* accV, int32_t* accPsqt, int idx,
         _mm256_store_si256(reinterpret_cast<__m256i*>(&accV[i]),
                            (sign > 0) ? _mm256_add_epi16(a, w) : _mm256_sub_epi16(a, w));
     }
-    __m256i p = _mm256_load_si256(reinterpret_cast<const __m256i*>(accPsqt));
-    __m256i pw = _mm256_load_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[idx]));
-    _mm256_store_si256(reinterpret_cast<__m256i*>(accPsqt),
-                       (sign > 0) ? _mm256_add_epi32(p, pw) : _mm256_sub_epi32(p, pw));
+    for (int b = 0; b < OUTPUT_BUCKETS; b += 8) {
+        __m256i p = _mm256_load_si256(reinterpret_cast<const __m256i*>(&accPsqt[b]));
+        __m256i pw = _mm256_load_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[idx][b]));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(&accPsqt[b]),
+                           (sign > 0) ? _mm256_add_epi32(p, pw) : _mm256_sub_epi32(p, pw));
+    }
 #else
     for (int i = 0; i < HIDDEN_SIZE; ++i) {
         accV[i] = static_cast<int16_t>(accV[i] + sign * v7FtWeights[idx][i]);
@@ -367,10 +498,12 @@ static inline void copy_apply_perspective_v7(const int16_t* srcV, const int32_t*
             v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&aw0[i])));
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstV[i]), v);
         }
-        __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(srcPsqt));
-        p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[removed[0]])));
-        p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[added[0]])));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dstPsqt), p);
+        for (int b = 0; b < OUTPUT_BUCKETS; b += 8) {
+            __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&srcPsqt[b]));
+            p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[removed[0]][b])));
+            p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[added[0]][b])));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstPsqt[b]), p);
+        }
         return;
     }
     if (addedCount == 1 && removedCount == 2) {
@@ -384,11 +517,13 @@ static inline void copy_apply_perspective_v7(const int16_t* srcV, const int32_t*
             v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&aw0[i])));
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstV[i]), v);
         }
-        __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(srcPsqt));
-        p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[removed[0]])));
-        p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[removed[1]])));
-        p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[added[0]])));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dstPsqt), p);
+        for (int b = 0; b < OUTPUT_BUCKETS; b += 8) {
+            __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&srcPsqt[b]));
+            p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[removed[0]][b])));
+            p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[removed[1]][b])));
+            p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[added[0]][b])));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstPsqt[b]), p);
+        }
         return;
     }
     for (int i = 0; i < HIDDEN_SIZE; i += 16) {
@@ -401,14 +536,16 @@ static inline void copy_apply_perspective_v7(const int16_t* srcV, const int32_t*
         }
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstV[i]), v);
     }
-    __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(srcPsqt));
-    for (int r = 0; r < removedCount; ++r) {
-        p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[removed[r]])));
+    for (int b = 0; b < OUTPUT_BUCKETS; b += 8) {
+        __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&srcPsqt[b]));
+        for (int r = 0; r < removedCount; ++r) {
+            p = _mm256_sub_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[removed[r]][b])));
+        }
+        for (int a = 0; a < addedCount; ++a) {
+            p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&v7PsqtWeights[added[a]][b])));
+        }
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dstPsqt[b]), p);
     }
-    for (int a = 0; a < addedCount; ++a) {
-        p = _mm256_add_epi32(p, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7PsqtWeights[added[a]])));
-    }
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dstPsqt), p);
 #else
     for (int i = 0; i < HIDDEN_SIZE; ++i) {
         int32_t val = srcV[i];
@@ -572,6 +709,192 @@ void extract_tactical_features_v7(const Board& board, uint8_t* outFeat32) {
     outFeat32[31] = static_cast<uint8_t>(count_passed(nstm) * 85);
 }
 
+static inline void accumulate_threat_row(int16_t* dst512, int featIdx) {
+    const int8_t* w = v8ThreatWeights[featIdx];
+#if defined(__AVX2__)
+    for (int i = 0; i < HIDDEN_SIZE; i += 16) {
+        __m256i acc = _mm256_load_si256(reinterpret_cast<const __m256i*>(&dst512[i]));
+        __m128i w16 = _mm_load_si128(reinterpret_cast<const __m128i*>(&w[i]));
+        __m256i wi  = _mm256_cvtepi8_epi16(w16);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(&dst512[i]), _mm256_add_epi16(acc, wi));
+    }
+#else
+    for (int i = 0; i < HIDDEN_SIZE; ++i) {
+        dst512[i] = static_cast<int16_t>(dst512[i] + w[i]);
+    }
+#endif
+}
+
+template<typename AddThreatFn>
+static inline void extract_v8_core(const Board& board, uint8_t* outFeat32, AddThreatFn&& addThreat) {
+    std::memset(outFeat32, 0, TACTICAL_FEATURES);
+
+    const Bitboard occ = board.pieces();
+    const Square wk = board.king_square(WHITE);
+    const Square bk = board.king_square(BLACK);
+    const int wMir = king_mirror(wk) ? 7 : 0;
+    const int bMir = king_mirror(bk) ? 7 : 0;
+
+    Bitboard atkPawn[2] = {0, 0}, atkMinor[2] = {0, 0}, atkRook[2] = {0, 0}, atkAll[2] = {0, 0};
+    Bitboard nonPawnAtk[2] = {0, 0};
+    const Bitboard kingZones[2] = { king_attacks_bb(wk) | wk, king_attacks_bb(bk) | bk };
+    int kingZoneAttackers[2] = {0, 0};
+
+    for (int cIdx = 0; cIdx < 2; ++cIdx) {
+        Color c = static_cast<Color>(cIdx);
+        atkPawn[cIdx] = pawn_attacks_bb(c, board.pieces(c, PAWN));
+        Bitboard minor = atkPawn[cIdx];
+        Bitboard rook  = 0;
+        Bitboard npAtk = 0;
+
+        auto scan_piece = [&](PieceType pt, auto fn) {
+            Bitboard bb = board.pieces(c, pt);
+            while (bb) {
+                Square s = pop_lsb(bb);
+                Bitboard a = fn(s);
+                npAtk |= a;
+                if (a & kingZones[cIdx ^ 1]) ++kingZoneAttackers[cIdx];
+                if (pt <= BISHOP) minor |= a;
+                else if (pt == ROOK) rook |= a;
+            }
+        };
+        scan_piece(KNIGHT, [&](Square s) { return knight_attacks_bb(s); });
+        scan_piece(BISHOP, [&](Square s) { return bishop_attacks_bb(s, occ); });
+        scan_piece(ROOK,   [&](Square s) { return rook_attacks_bb(s, occ); });
+        scan_piece(QUEEN,  [&](Square s) { return queen_attacks_bb(s, occ); });
+
+        Bitboard kAtk = king_attacks_bb(board.king_square(c));
+        atkMinor[cIdx]   = minor;
+        atkRook[cIdx]    = minor | rook;
+        atkAll[cIdx]     = atkRook[cIdx] | npAtk | kAtk;
+        nonPawnAtk[cIdx] = npAtk;
+    }
+
+    int hangingCnt[2] = {0, 0}, lvaCnt[2] = {0, 0};
+    for (int cIdx = 0; cIdx < 2; ++cIdx) {
+        Color c = static_cast<Color>(cIdx);
+        Color opp = ~c;
+        const Bitboard lvaTables[PIECE_TYPE_NB] = {
+            0, 0, atkPawn[opp], atkPawn[opp], atkMinor[opp], atkRook[opp], 0
+        };
+        for (int ptIdx = PAWN; ptIdx <= QUEEN; ++ptIdx) {
+            PieceType pt = static_cast<PieceType>(ptIdx);
+            Bitboard mine = board.pieces(c, pt);
+            Bitboard lva  = mine & lvaTables[ptIdx];
+            Bitboard hang = mine & atkAll[opp] & ~atkAll[cIdx];
+
+            Bitboard tmp = lva;
+            while (tmp) {
+                Square sq = pop_lsb(tmp);
+                ++lvaCnt[cIdx];
+                addThreat(threat_index_v8(WHITE, wMir, 0, c, pt, sq),
+                          threat_index_v8(BLACK, bMir, 0, c, pt, sq));
+            }
+            tmp = hang;
+            while (tmp) {
+                Square sq = pop_lsb(tmp);
+                ++hangingCnt[cIdx];
+                addThreat(threat_index_v8(WHITE, wMir, 1, c, pt, sq),
+                          threat_index_v8(BLACK, bMir, 1, c, pt, sq));
+            }
+        }
+    }
+
+    const Color stm = board.side_to_move();
+    const Color nstm = ~stm;
+    static constexpr int HMC_THRESH[12] = {8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96};
+    const int hmc = board.halfmove_clock();
+    for (int t = 0; t < 12 && hmc >= HMC_THRESH[t]; ++t) {
+        outFeat32[t] = 255;
+    }
+
+    const Bitboard stmB = board.pieces(stm, BISHOP), nstmB = board.pieces(nstm, BISHOP);
+    const int stmBCnt = popcount(stmB), nstmBCnt = popcount(nstmB);
+    if (!board.pieces(KNIGHT) && !board.pieces(ROOK) && !board.pieces(QUEEN) &&
+        stmBCnt == 1 && nstmBCnt == 1) {
+        Square sb = lsb(stmB), nb = lsb(nstmB);
+        if (((int(file_of(sb)) + int(rank_of(sb))) & 1) != ((int(file_of(nb)) + int(rank_of(nb))) & 1)) {
+            outFeat32[12] = 255;
+        }
+    }
+
+    const int stmPinned = std::min(3, popcount(board.blockers_for_king(stm) & board.pieces(stm)));
+    const int nstmPinned = std::min(3, popcount(board.blockers_for_king(nstm) & board.pieces(nstm)));
+    outFeat32[13] = static_cast<uint8_t>(stmPinned * 85);
+    outFeat32[14] = static_cast<uint8_t>(nstmPinned * 85);
+    if (stmBCnt >= 2)  outFeat32[15] = 255;
+    if (nstmBCnt >= 2) outFeat32[16] = 255;
+
+    const int dist = std::max(std::abs(int(file_of(wk)) - int(file_of(bk))),
+                              std::abs(int(rank_of(wk)) - int(rank_of(bk))));
+    const int distClamped = std::min(7, dist);
+    outFeat32[17] = static_cast<uint8_t>(distClamped * 36);
+    outFeat32[18] = static_cast<uint8_t>((7 - distClamped) * 36);
+
+    const auto& tbl = fast_tables();
+    auto count_passed = [&](Color c, int& advOut) -> int {
+        Bitboard myP = board.pieces(c, PAWN), theirP = board.pieces(~c, PAWN);
+        int tot = 0, adv = 0;
+        while (myP) {
+            Square sq = pop_lsb(myP);
+            if ((tbl.passedPawnMask[c][sq] & theirP) == 0) {
+                ++tot;
+                int relR = (c == WHITE) ? int(rank_of(sq)) : (7 - int(rank_of(sq)));
+                if (relR >= 4) ++adv;
+            }
+        }
+        advOut = std::min(3, adv);
+        return std::min(3, tot);
+    };
+    int advStm = 0, advNstm = 0;
+    outFeat32[19] = static_cast<uint8_t>(count_passed(stm, advStm) * 85);
+    outFeat32[20] = static_cast<uint8_t>(count_passed(nstm, advNstm) * 85);
+    outFeat32[21] = static_cast<uint8_t>(advStm * 85);
+    outFeat32[22] = static_cast<uint8_t>(advNstm * 85);
+    outFeat32[23] = static_cast<uint8_t>(std::min(3, hangingCnt[stm]) * 85);
+    outFeat32[24] = static_cast<uint8_t>(std::min(3, hangingCnt[nstm]) * 85);
+    outFeat32[25] = static_cast<uint8_t>(std::min(3, lvaCnt[stm]) * 85);
+    outFeat32[26] = static_cast<uint8_t>(std::min(3, lvaCnt[nstm]) * 85);
+    outFeat32[27] = static_cast<uint8_t>(std::min(5, kingZoneAttackers[stm]) * 51);
+    outFeat32[28] = static_cast<uint8_t>(std::min(5, kingZoneAttackers[nstm]) * 51);
+
+    const int mobStm  = popcount(nonPawnAtk[stm]  & ~atkPawn[nstm] & ~board.pieces(stm));
+    const int mobNstm = popcount(nonPawnAtk[nstm] & ~atkPawn[stm]  & ~board.pieces(nstm));
+    outFeat32[29] = static_cast<uint8_t>(std::min(15, mobStm  >> 1) * 17);
+    outFeat32[30] = static_cast<uint8_t>(std::min(15, mobNstm >> 1) * 17);
+
+    const int minorDiff = std::abs(popcount(board.pieces(stm, KNIGHT, BISHOP)) -
+                                   popcount(board.pieces(nstm, KNIGHT, BISHOP)));
+    outFeat32[31] = static_cast<uint8_t>(std::min(3, minorDiff) * 85);
+}
+
+void extract_threats_and_tac32_v8(const Board& board,
+                                  int16_t* threatW512,
+                                  int16_t* threatB512,
+                                  uint8_t* outFeat32) {
+    std::memset(threatW512, 0, HIDDEN_SIZE * sizeof(int16_t));
+    std::memset(threatB512, 0, HIDDEN_SIZE * sizeof(int16_t));
+    extract_v8_core(board, outFeat32, [&](int wIdx, int bIdx) {
+        accumulate_threat_row(threatW512, wIdx);
+        accumulate_threat_row(threatB512, bIdx);
+    });
+}
+
+static inline int extract_threat_indices_and_tac32_v8(const Board& board,
+                                                      uint16_t* idxW64,
+                                                      uint16_t* idxB64,
+                                                      uint8_t* outFeat32) {
+    int cnt = 0;
+    extract_v8_core(board, outFeat32, [&](int wIdx, int bIdx) {
+        if (cnt < 64) {
+            idxW64[cnt] = static_cast<uint16_t>(wIdx);
+            idxB64[cnt] = static_cast<uint16_t>(bIdx);
+            ++cnt;
+        }
+    });
+    return cnt;
+}
+
 #if defined(__AVX2__)
 static inline __m128i hsum4_epi32(__m256i s0, __m256i s1, __m256i s2, __m256i s3) {
     __m256i h01 = _mm256_hadd_epi32(s0, s1);
@@ -580,32 +903,32 @@ static inline __m128i hsum4_epi32(__m256i s0, __m256i s1, __m256i s2, __m256i s3
     return _mm_add_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1));
 }
 
-static inline int64_t dot_vh_ps(__m256 vhPs0, __m256 vhPs1, __m256 vhPs2, __m256 vhPs3, const float* w) {
-    __m256 s0 = _mm256_mul_ps(vhPs0, _mm256_load_ps(w + 0));
-    __m256 s1 = _mm256_mul_ps(vhPs1, _mm256_load_ps(w + 8));
-    __m256 s2 = _mm256_mul_ps(vhPs2, _mm256_load_ps(w + 16));
-    __m256 s3 = _mm256_mul_ps(vhPs3, _mm256_load_ps(w + 24));
-    __m256 s = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
-    __m128 lo = _mm256_castps256_ps128(s);
-    __m128 hi = _mm256_extractf128_ps(s, 1);
+template<int NumYmms>
+static inline int64_t dot_vh_ps(const __m256 (&vhPs)[NumYmms], const float* w) {
+    __m256 acc = _mm256_mul_ps(vhPs[0], _mm256_load_ps(w));
+    for (int i = 1; i < NumYmms; ++i) {
+        acc = _mm256_add_ps(acc, _mm256_mul_ps(vhPs[i], _mm256_load_ps(w + i * 8)));
+    }
+    __m128 lo = _mm256_castps256_ps128(acc);
+    __m128 hi = _mm256_extractf128_ps(acc, 1);
     __m128 h = _mm_add_ps(lo, hi);
     h = _mm_hadd_ps(h, h);
     h = _mm_hadd_ps(h, h);
     return static_cast<int64_t>(std::llround(_mm_cvtss_f32(h)));
 }
 
-template<int Cols>
+template<int Rows, int Cols>
 static inline void compute_fc_z_avx2(
     const uint8_t* featU8,
-    const int8_t (&wSafe)[MLP_HIDDEN][Cols],
-    const int8_t (&wRaw)[MLP_HIDDEN][Cols],
+    const int8_t (&wSafe)[Rows][Cols],
+    const int8_t (&wRaw)[Rows][Cols],
     const std::vector<Mlp1UnsafePair>& unsafePairs,
     const int32_t* biases,
     int32_t* zRowOut) {
 #if defined(__AVX512VNNI__) && defined(__AVX512VL__)
     (void)wSafe;
     (void)unsafePairs;
-    for (int k = 0; k < MLP_HIDDEN; k += 4) {
+    for (int k = 0; k < Rows; k += 4) {
         __m256i s0 = _mm256_setzero_si256();
         __m256i s1 = _mm256_setzero_si256();
         __m256i s2 = _mm256_setzero_si256();
@@ -628,7 +951,7 @@ static inline void compute_fc_z_avx2(
 #else
     (void)wRaw;
     const __m256i vOne = _mm256_set1_epi16(1);
-    for (int k = 0; k < MLP_HIDDEN; k += 4) {
+    for (int k = 0; k < Rows; k += 4) {
         __m256i s0 = _mm256_setzero_si256();
         __m256i s1 = _mm256_setzero_si256();
         __m256i s2 = _mm256_setzero_si256();
@@ -659,30 +982,136 @@ static inline void compute_fc_z_avx2(
 #endif
 }
 
-template<int Cols>
+template<int Rows, int Cols>
 static inline void compute_fc_screlu_avx2(
     const uint8_t* featU8,
-    const int8_t (&wSafe)[MLP_HIDDEN][Cols],
-    const int8_t (&wRaw)[MLP_HIDDEN][Cols],
+    const int8_t (&wSafe)[Rows][Cols],
+    const int8_t (&wRaw)[Rows][Cols],
     const std::vector<Mlp1UnsafePair>& unsafePairs,
     const int32_t* biases,
-    __m256& vhPs0, __m256& vhPs1, __m256& vhPs2, __m256& vhPs3) {
-    alignas(32) int32_t zRow[MLP_HIDDEN];
-    compute_fc_z_avx2<Cols>(featU8, wSafe, wRaw, unsafePairs, biases, zRow);
+    __m256 (&vhPs)[Rows / 8]) {
+    alignas(32) int32_t zRow[Rows];
+    compute_fc_z_avx2<Rows, Cols>(featU8, wSafe, wRaw, unsafePairs, biases, zRow);
 
     const __m256 vZeroPs = _mm256_setzero_ps();
     const __m256 vInvQbPs = _mm256_set1_ps(1.0f / static_cast<float>(QB));
     const __m256 vQaPs = _mm256_set1_ps(static_cast<float>(QA));
     const __m256 vInvQaPs = _mm256_set1_ps(1.0f / static_cast<float>(QA));
-    auto z_to_screlu_ps = [&](int base) -> __m256 {
-        __m256 zPs = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_load_si256(reinterpret_cast<const __m256i*>(&zRow[base]))), vInvQbPs);
+    for (int j = 0; j < Rows / 8; ++j) {
+        __m256 zPs = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_load_si256(reinterpret_cast<const __m256i*>(&zRow[j * 8]))), vInvQbPs);
         __m256 cPs = _mm256_min_ps(_mm256_max_ps(zPs, vZeroPs), vQaPs);
-        return _mm256_mul_ps(_mm256_mul_ps(cPs, cPs), vInvQaPs);
-    };
-    vhPs0 = z_to_screlu_ps(0);
-    vhPs1 = z_to_screlu_ps(8);
-    vhPs2 = z_to_screlu_ps(16);
-    vhPs3 = z_to_screlu_ps(24);
+        vhPs[j] = _mm256_mul_ps(_mm256_mul_ps(cPs, cPs), vInvQaPs);
+    }
+}
+
+#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+static inline void compute_fc1_dense_vnni(const uint8_t* featU8, int b, int32_t* zOut64) {
+    for (int k = 0; k < V8_MLP_HIDDEN; k += 8) {
+        __m256i s0 = _mm256_setzero_si256();
+        __m256i s1 = _mm256_setzero_si256();
+        __m256i s2 = _mm256_setzero_si256();
+        __m256i s3 = _mm256_setzero_si256();
+        __m256i s4 = _mm256_setzero_si256();
+        __m256i s5 = _mm256_setzero_si256();
+        __m256i s6 = _mm256_setzero_si256();
+        __m256i s7 = _mm256_setzero_si256();
+        const int8_t* w0 = v8Fc1Weights[b][k];
+        const int8_t* w1 = v8Fc1Weights[b][k + 1];
+        const int8_t* w2 = v8Fc1Weights[b][k + 2];
+        const int8_t* w3 = v8Fc1Weights[b][k + 3];
+        const int8_t* w4 = v8Fc1Weights[b][k + 4];
+        const int8_t* w5 = v8Fc1Weights[b][k + 5];
+        const int8_t* w6 = v8Fc1Weights[b][k + 6];
+        const int8_t* w7 = v8Fc1Weights[b][k + 7];
+        for (int i = 0; i < L1_INPUT_SIZE; i += 32) {
+            __m256i va = _mm256_load_si256(reinterpret_cast<const __m256i*>(&featU8[i]));
+            s0 = _mm256_dpbusd_epi32(s0, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w0[i])));
+            s1 = _mm256_dpbusd_epi32(s1, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w1[i])));
+            s2 = _mm256_dpbusd_epi32(s2, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w2[i])));
+            s3 = _mm256_dpbusd_epi32(s3, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w3[i])));
+            s4 = _mm256_dpbusd_epi32(s4, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w4[i])));
+            s5 = _mm256_dpbusd_epi32(s5, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w5[i])));
+            s6 = _mm256_dpbusd_epi32(s6, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w6[i])));
+            s7 = _mm256_dpbusd_epi32(s7, va, _mm256_load_si256(reinterpret_cast<const __m256i*>(&w7[i])));
+        }
+        __m128i z0 = _mm_add_epi32(hsum4_epi32(s0, s1, s2, s3),
+                                   _mm_load_si128(reinterpret_cast<const __m128i*>(&v8Fc1Biases[b][k])));
+        __m128i z1 = _mm_add_epi32(hsum4_epi32(s4, s5, s6, s7),
+                                   _mm_load_si128(reinterpret_cast<const __m128i*>(&v8Fc1Biases[b][k + 4])));
+        _mm_store_si128(reinterpret_cast<__m128i*>(&zOut64[k]), z0);
+        _mm_store_si128(reinterpret_cast<__m128i*>(&zOut64[k + 4]), z1);
+    }
+}
+#endif
+
+static inline void compute_fc1_sparse_avx2(const uint8_t* featU8, int b, int32_t* zOut64) {
+    static constexpr int NNZ_MASK_GROUPS = NNZ_CHUNKS_L1 / 8;
+    uint32_t masks[NNZ_MASK_GROUPS];
+    int totalNnz = 0;
+    const uint32_t* f32 = reinterpret_cast<const uint32_t*>(featU8);
+    const __m256i vZero = _mm256_setzero_si256();
+
+    for (int g = 0; g < NNZ_MASK_GROUPS; ++g) {
+        __m256i v = _mm256_load_si256(reinterpret_cast<const __m256i*>(&f32[g * 8]));
+        uint32_t nzMask = (~static_cast<uint32_t>(_mm256_movemask_ps(
+            _mm256_castsi256_ps(_mm256_cmpeq_epi32(v, vZero))))) & 0xFFu;
+        masks[g] = nzMask;
+        totalNnz += __builtin_popcount(nzMask);
+    }
+
+    if (totalNnz > 64) {
+#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+        compute_fc1_dense_vnni(featU8, b, zOut64);
+#else
+        compute_fc_z_avx2<V8_MLP_HIDDEN, L1_INPUT_SIZE>(
+            featU8, v8Fc1SafeWeights[b], v8Fc1Weights[b], v8Fc1UnsafePairs[b], v8Fc1Biases[b], zOut64);
+#endif
+        return;
+    }
+
+    uint16_t nnz[NNZ_CHUNKS_L1];
+    int nnzCnt = 0;
+    for (int g = 0; g < NNZ_MASK_GROUPS; ++g) {
+        uint32_t nzMask = masks[g];
+        const int base = g * 8;
+        while (nzMask) {
+            int bit = __builtin_ctz(nzMask);
+            nzMask &= nzMask - 1;
+            nnz[nnzCnt++] = static_cast<uint16_t>(base + bit);
+        }
+    }
+
+    __m256i acc[V8_MLP_HIDDEN / 8];
+    for (int j = 0; j < V8_MLP_HIDDEN / 8; ++j) {
+        acc[j] = _mm256_load_si256(reinterpret_cast<const __m256i*>(&v8Fc1Biases[b][j * 8]));
+    }
+#if !(defined(__AVX512VNNI__) && defined(__AVX512VL__))
+    const __m256i vOne = _mm256_set1_epi16(1);
+#endif
+
+    for (int k = 0; k < nnzCnt; ++k) {
+        const uint16_t chunk = nnz[k];
+        const __m256i va = _mm256_set1_epi32(static_cast<int32_t>(f32[chunk]));
+        const int8_t* wBase = &v8Fc1PackedSafe[b][chunk][0][0];
+        for (int j = 0; j < V8_MLP_HIDDEN / 8; ++j) {
+            const __m256i vw = _mm256_load_si256(reinterpret_cast<const __m256i*>(wBase + j * 32));
+#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+            acc[j] = _mm256_dpbusd_epi32(acc[j], va, vw);
+#else
+            __m256i p = _mm256_maddubs_epi16(va, vw);
+            acc[j] = _mm256_add_epi32(acc[j], _mm256_madd_epi16(p, vOne));
+#endif
+        }
+    }
+    for (int j = 0; j < V8_MLP_HIDDEN / 8; ++j) {
+        _mm256_store_si256(reinterpret_cast<__m256i*>(&zOut64[j * 8]), acc[j]);
+    }
+#if !(defined(__AVX512VNNI__) && defined(__AVX512VL__))
+    for (const auto& up : v8Fc1UnsafePairs[b]) {
+        zOut64[up.row] += static_cast<int32_t>(featU8[up.col]) * static_cast<int32_t>(up.w0)
+                        + static_cast<int32_t>(featU8[up.col + 1]) * static_cast<int32_t>(up.w1);
+    }
+#endif
 }
 #else
 static inline int32_t dot_i16_i8(const int16_t* a, const int8_t* w, int len) {
@@ -701,28 +1130,28 @@ static inline int64_t dot_i16_i16(const int16_t* a, const int16_t* w, int len) {
     return total;
 }
 
-template<int Cols>
+template<int Rows, int Cols>
 static inline void compute_fc_screlu_scalar(
     const int16_t* featIn,
-    const int8_t (&wRaw)[MLP_HIDDEN][Cols],
+    const int8_t (&wRaw)[Rows][Cols],
     const int32_t* biases,
-    int16_t* h32Out) {
-    for (int k = 0; k < MLP_HIDDEN; ++k) {
+    int16_t* hOut) {
+    for (int k = 0; k < Rows; ++k) {
         int32_t z = dot_i16_i8(featIn, wRaw[k], Cols) + biases[k];
         int32_t hc = std::clamp(z / QB, 0, QA);
-        h32Out[k] = static_cast<int16_t>((hc * hc) / QA);
+        hOut[k] = static_cast<int16_t>((hc * hc) / QA);
     }
 }
 #endif
 
-static int evaluate_v7(const Board& board, const Accumulator& acc) {
+static int evaluate_v7(const Board& board, const Accumulator& acc, double* outDrawProb) {
     const Color stm = board.side_to_move();
     const Color nstm = ~stm;
     const int16_t* stmAcc  = acc.v[stm];
     const int16_t* nstmAcc = acc.v[nstm];
 
     int pieceCount = popcount(board.pieces());
-    int b = std::clamp((pieceCount - 1) / 4, 0, OUTPUT_BUCKETS - 1);
+    int b = std::clamp((pieceCount - 1) / 4, 0, V7_OUTPUT_BUCKETS - 1);
 
     int64_t vMlp = 0;
     int64_t dMlp = 0;
@@ -759,20 +1188,19 @@ static int evaluate_v7(const Board& board, const Accumulator& acc) {
 
     extract_tactical_features_v7(board, &featU8[HIDDEN_SIZE]);
 
-    alignas(32) int32_t z1[MLP_HIDDEN];
-    compute_fc_z_avx2<L1_INPUT_SIZE>(featU8, v7Fc1SafeWeights[b], v7Fc1Weights[b], v7Fc1UnsafePairs[b], v7Fc1Biases[b], z1);
+    alignas(32) int32_t z1[V7_MLP_HIDDEN];
+    compute_fc_z_avx2<V7_MLP_HIDDEN, L1_INPUT_SIZE>(featU8, v7Fc1SafeWeights[b], v7Fc1Weights[b], v7Fc1UnsafePairs[b], v7Fc1Biases[b], z1);
 
-    alignas(32) uint8_t h1U8[MLP_HIDDEN];
-    for (int k = 0; k < MLP_HIDDEN; ++k) {
+    alignas(32) uint8_t h1U8[V7_MLP_HIDDEN];
+    for (int k = 0; k < V7_MLP_HIDDEN; ++k) {
         int32_t hc = std::clamp(z1[k] / QB, 0, QA);
         h1U8[k] = static_cast<uint8_t>((hc * hc) / QA);
     }
 
-    __m256 vhPs0, vhPs1, vhPs2, vhPs3;
-    compute_fc_screlu_avx2<MLP_HIDDEN>(h1U8, v7Fc2SafeWeights[b], v7Fc2Weights[b], v7Fc2UnsafePairs[b], v7Fc2Biases[b],
-                                       vhPs0, vhPs1, vhPs2, vhPs3);
-    vMlp = dot_vh_ps(vhPs0, vhPs1, vhPs2, vhPs3, v7OutVWeightsF32[b]) + static_cast<int64_t>(v7OutVBiases[b]);
-    dMlp = dot_vh_ps(vhPs0, vhPs1, vhPs2, vhPs3, v7OutDWeightsF32[b]) + static_cast<int64_t>(v7OutDBiases[b]);
+    __m256 vhPs[V7_MLP_HIDDEN / 8];
+    compute_fc_screlu_avx2<V7_MLP_HIDDEN, V7_MLP_HIDDEN>(h1U8, v7Fc2SafeWeights[b], v7Fc2Weights[b], v7Fc2UnsafePairs[b], v7Fc2Biases[b], vhPs);
+    vMlp = dot_vh_ps<V7_MLP_HIDDEN / 8>(vhPs, v7OutVWeightsF32[b]) + static_cast<int64_t>(v7OutVBiases[b]);
+    dMlp = dot_vh_ps<V7_MLP_HIDDEN / 8>(vhPs, v7OutDWeightsF32[b]) + static_cast<int64_t>(v7OutDBiases[b]);
 #else
     alignas(32) int16_t feat544[L1_INPUT_SIZE];
     for (int i = 0; i < PAIRWISE_SIZE; ++i) {
@@ -790,12 +1218,12 @@ static int evaluate_v7(const Board& board, const Accumulator& acc) {
         feat544[HIDDEN_SIZE + i] = static_cast<int16_t>(tac32[i]);
     }
 
-    alignas(32) int16_t h1[MLP_HIDDEN];
-    alignas(32) int16_t h2[MLP_HIDDEN];
-    compute_fc_screlu_scalar<L1_INPUT_SIZE>(feat544, v7Fc1Weights[b], v7Fc1Biases[b], h1);
-    compute_fc_screlu_scalar<MLP_HIDDEN>(h1, v7Fc2Weights[b], v7Fc2Biases[b], h2);
-    vMlp = dot_i16_i16(h2, v7OutVWeights[b], MLP_HIDDEN) + static_cast<int64_t>(v7OutVBiases[b]);
-    dMlp = dot_i16_i16(h2, v7OutDWeights[b], MLP_HIDDEN) + static_cast<int64_t>(v7OutDBiases[b]);
+    alignas(32) int16_t h1[V7_MLP_HIDDEN];
+    alignas(32) int16_t h2[V7_MLP_HIDDEN];
+    compute_fc_screlu_scalar<V7_MLP_HIDDEN, L1_INPUT_SIZE>(feat544, v7Fc1Weights[b], v7Fc1Biases[b], h1);
+    compute_fc_screlu_scalar<V7_MLP_HIDDEN, V7_MLP_HIDDEN>(h1, v7Fc2Weights[b], v7Fc2Biases[b], h2);
+    vMlp = dot_i16_i16(h2, v7OutVWeights[b], V7_MLP_HIDDEN) + static_cast<int64_t>(v7OutVBiases[b]);
+    dMlp = dot_i16_i16(h2, v7OutDWeights[b], V7_MLP_HIDDEN) + static_cast<int64_t>(v7OutDBiases[b]);
 #endif
 
     int64_t psqtDiff = (static_cast<int64_t>(acc.psqt[stm][b]) - static_cast<int64_t>(acc.psqt[nstm][b])) / 2;
@@ -803,19 +1231,171 @@ static int evaluate_v7(const Board& board, const Accumulator& acc) {
     double vCp = (static_cast<double>(vMlp + psqtDiff) * SCALE) / denom;
     double dLogit = static_cast<double>(dMlp) / denom;
     double drawProb = fast_sigmoid_lut(dLogit);
+    if (outDrawProb) *outDrawProb = drawProb;
     return static_cast<int>(std::llround(vCp * (1.0 - drawProb)));
 }
 
+static int evaluate_v8(const Board& board, const Accumulator& acc, double* outDrawProb) {
+    const Color stm = board.side_to_move();
+    const Color nstm = ~stm;
+    const int16_t* stmAcc  = acc.v[stm];
+    const int16_t* nstmAcc = acc.v[nstm];
+
+    alignas(32) uint8_t featU8[L1_INPUT_SIZE];
+    uint16_t idxW[64];
+    uint16_t idxB[64];
+    const int thrCnt = extract_threat_indices_and_tac32_v8(board, idxW, idxB, &featU8[HIDDEN_SIZE]);
+
+    const uint16_t* stmThrIdx  = (stm == WHITE) ? idxW : idxB;
+    const uint16_t* nstmThrIdx = (stm == WHITE) ? idxB : idxW;
+
+    const int pc = popcount(board.pieces());
+    const int b = (std::clamp((pc - 1) >> 2, 0, 7) << 1) | (board.pieces(QUEEN) != 0 ? 1 : 0);
+
+    int64_t vMlp = 0;
+    int64_t dMlp = 0;
+
+#if defined(__AVX2__)
+    const __m256i vZero = _mm256_setzero_si256();
+    const __m256i vQa   = _mm256_set1_epi16(QA);
+    const __m256i vOne  = _mm256_set1_epi16(1);
+
+    auto screlu_div_qa = [&](__m256i prod) -> __m256i {
+        return _mm256_srli_epi16(
+            _mm256_add_epi16(_mm256_add_epi16(prod, vOne), _mm256_srli_epi16(prod, 8)), 8);
+    };
+
+    auto store_pair_u8 = [&](int offset, __m256i v0, __m256i v1) {
+        __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(v0, v1), 0xD8);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(&featU8[offset]), packed);
+    };
+
+    if (thrCnt == 0) {
+        for (int i = 0; i < PAIRWISE_SIZE; i += 32) {
+            __m256i sA0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&stmAcc[i])), vZero), vQa);
+            __m256i sA1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&stmAcc[i + 16])), vZero), vQa);
+            __m256i sB0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&stmAcc[PAIRWISE_SIZE + i])), vZero), vQa);
+            __m256i sB1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&stmAcc[PAIRWISE_SIZE + i + 16])), vZero), vQa);
+            store_pair_u8(i, screlu_div_qa(_mm256_mullo_epi16(sA0, sB0)), screlu_div_qa(_mm256_mullo_epi16(sA1, sB1)));
+
+            __m256i nA0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&nstmAcc[i])), vZero), vQa);
+            __m256i nA1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&nstmAcc[i + 16])), vZero), vQa);
+            __m256i nB0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&nstmAcc[PAIRWISE_SIZE + i])), vZero), vQa);
+            __m256i nB1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&nstmAcc[PAIRWISE_SIZE + i + 16])), vZero), vQa);
+            store_pair_u8(PAIRWISE_SIZE + i, screlu_div_qa(_mm256_mullo_epi16(nA0, nB0)), screlu_div_qa(_mm256_mullo_epi16(nA1, nB1)));
+        }
+    } else {
+        auto eval_persp_with_threats = [&](const int16_t* baseAcc, const uint16_t* thrIdx, int dstOffset) {
+            for (int i = 0; i < PAIRWISE_SIZE; i += 32) {
+                __m256i tA0 = _mm256_setzero_si256();
+                __m256i tA1 = _mm256_setzero_si256();
+                __m256i tB0 = _mm256_setzero_si256();
+                __m256i tB1 = _mm256_setzero_si256();
+                for (int k = 0; k < thrCnt; ++k) {
+                    const int8_t* w = v8ThreatWeights[thrIdx[k]];
+                    tA0 = _mm256_add_epi16(tA0, _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(&w[i]))));
+                    tA1 = _mm256_add_epi16(tA1, _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(&w[i + 16]))));
+                    tB0 = _mm256_add_epi16(tB0, _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(&w[PAIRWISE_SIZE + i]))));
+                    tB1 = _mm256_add_epi16(tB1, _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(&w[PAIRWISE_SIZE + i + 16]))));
+                }
+                __m256i sA0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_add_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&baseAcc[i])), tA0), vZero), vQa);
+                __m256i sA1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_add_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&baseAcc[i + 16])), tA1), vZero), vQa);
+                __m256i sB0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_add_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&baseAcc[PAIRWISE_SIZE + i])), tB0), vZero), vQa);
+                __m256i sB1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_add_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(&baseAcc[PAIRWISE_SIZE + i + 16])), tB1), vZero), vQa);
+                store_pair_u8(dstOffset + i,
+                              screlu_div_qa(_mm256_mullo_epi16(sA0, sB0)),
+                              screlu_div_qa(_mm256_mullo_epi16(sA1, sB1)));
+            }
+        };
+        eval_persp_with_threats(stmAcc, stmThrIdx, 0);
+        eval_persp_with_threats(nstmAcc, nstmThrIdx, PAIRWISE_SIZE);
+    }
+
+    alignas(32) int32_t z1[V8_MLP_HIDDEN];
+    compute_fc1_sparse_avx2(featU8, b, z1);
+
+    static_assert(QB == 64, "Vectorized z1 / QB assumes QB == 64");
+    alignas(32) uint8_t h1U8[V8_MLP_HIDDEN];
+    for (int k = 0; k < V8_MLP_HIDDEN; k += 32) {
+        __m256i q0 = _mm256_srai_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(&z1[k])), 6);
+        __m256i q1 = _mm256_srai_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(&z1[k + 8])), 6);
+        __m256i q2 = _mm256_srai_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(&z1[k + 16])), 6);
+        __m256i q3 = _mm256_srai_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(&z1[k + 24])), 6);
+        __m256i c0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_permute4x64_epi64(_mm256_packs_epi32(q0, q1), 0xD8), vZero), vQa);
+        __m256i c1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_permute4x64_epi64(_mm256_packs_epi32(q2, q3), 0xD8), vZero), vQa);
+        __m256i h0 = screlu_div_qa(_mm256_mullo_epi16(c0, c0));
+        __m256i h1 = screlu_div_qa(_mm256_mullo_epi16(c1, c1));
+        __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(h0, h1), 0xD8);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(&h1U8[k]), packed);
+    }
+
+    __m256 vhPs[V8_MLP_HIDDEN / 8];
+    compute_fc_screlu_avx2<V8_MLP_HIDDEN, V8_MLP_HIDDEN>(h1U8, v8Fc2SafeWeights[b], v8Fc2Weights[b], v8Fc2UnsafePairs[b], v8Fc2Biases[b], vhPs);
+    vMlp = dot_vh_ps<V8_MLP_HIDDEN / 8>(vhPs, v8OutVWeightsF32[b]) + static_cast<int64_t>(v8OutVBiases[b]);
+    dMlp = dot_vh_ps<V8_MLP_HIDDEN / 8>(vhPs, v8OutDWeightsF32[b]) + static_cast<int64_t>(v8OutDBiases[b]);
+#else
+    alignas(32) int16_t threatW[HIDDEN_SIZE];
+    alignas(32) int16_t threatB[HIDDEN_SIZE];
+    std::memset(threatW, 0, sizeof(threatW));
+    std::memset(threatB, 0, sizeof(threatB));
+    for (int k = 0; k < thrCnt; ++k) {
+        accumulate_threat_row(threatW, idxW[k]);
+        accumulate_threat_row(threatB, idxB[k]);
+    }
+    const int16_t* stmThr  = (stm == WHITE) ? threatW : threatB;
+    const int16_t* nstmThr = (stm == WHITE) ? threatB : threatW;
+
+    alignas(32) int16_t feat544[L1_INPUT_SIZE];
+    for (int i = 0; i < PAIRWISE_SIZE; ++i) {
+        int32_t sA = std::clamp(static_cast<int32_t>(stmAcc[i]) + stmThr[i], 0, QA);
+        int32_t sB = std::clamp(static_cast<int32_t>(stmAcc[PAIRWISE_SIZE + i]) + stmThr[PAIRWISE_SIZE + i], 0, QA);
+        feat544[i] = static_cast<int16_t>((sA * sB) / QA);
+
+        int32_t nA = std::clamp(static_cast<int32_t>(nstmAcc[i]) + nstmThr[i], 0, QA);
+        int32_t nB = std::clamp(static_cast<int32_t>(nstmAcc[PAIRWISE_SIZE + i]) + nstmThr[PAIRWISE_SIZE + i], 0, QA);
+        feat544[PAIRWISE_SIZE + i] = static_cast<int16_t>((nA * nB) / QA);
+    }
+    for (int i = 0; i < TACTICAL_FEATURES; ++i) {
+        feat544[HIDDEN_SIZE + i] = static_cast<int16_t>(featU8[HIDDEN_SIZE + i]);
+    }
+
+    alignas(32) int16_t h1[V8_MLP_HIDDEN];
+    alignas(32) int16_t h2[V8_MLP_HIDDEN];
+    compute_fc_screlu_scalar<V8_MLP_HIDDEN, L1_INPUT_SIZE>(feat544, v8Fc1Weights[b], v8Fc1Biases[b], h1);
+    compute_fc_screlu_scalar<V8_MLP_HIDDEN, V8_MLP_HIDDEN>(h1, v8Fc2Weights[b], v8Fc2Biases[b], h2);
+    vMlp = dot_i16_i16(h2, v8OutVWeights[b], V8_MLP_HIDDEN) + static_cast<int64_t>(v8OutVBiases[b]);
+    dMlp = dot_i16_i16(h2, v8OutDWeights[b], V8_MLP_HIDDEN) + static_cast<int64_t>(v8OutDBiases[b]);
+#endif
+
+    int64_t psqtDiff = (static_cast<int64_t>(acc.psqt[stm][b]) - static_cast<int64_t>(acc.psqt[nstm][b])) / 2;
+    double denom = static_cast<double>(QA) * static_cast<double>(QB);
+    double vCp = (static_cast<double>(vMlp + psqtDiff) * SCALE) / denom;
+    double dLogit = static_cast<double>(dMlp) / denom;
+    double drawProb = fast_sigmoid_lut(dLogit);
+    if (outDrawProb) *outDrawProb = drawProb;
+    return static_cast<int>(std::llround(vCp * (1.0 - drawProb)));
+}
+
+int evaluate(const Board& board, const Accumulator& acc, double* outDrawProb) {
+    if (!networkLoaded) {
+        if (outDrawProb) *outDrawProb = 0.0;
+        return 0;
+    }
+    if (networkVersion >= 8) {
+        return evaluate_v8(board, acc, outDrawProb);
+    }
+    return evaluate_v7(board, acc, outDrawProb);
+}
+
 int evaluate(const Board& board, const Accumulator& acc) {
-    if (!networkLoaded) return 0;
-    return evaluate_v7(board, acc);
+    return evaluate(board, acc, nullptr);
 }
 
 int evaluate(const Board& board) {
     if (!networkLoaded) return 0;
     Accumulator acc;
     refresh_accumulator(board, acc);
-    return evaluate(board, acc);
+    return evaluate(board, acc, nullptr);
 }
 
 bool verify_accumulator(const Board& board, const Accumulator& acc) {

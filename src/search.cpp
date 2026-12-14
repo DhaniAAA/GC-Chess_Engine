@@ -28,10 +28,17 @@ int LMRHalfTablePV[2][128][64];
 int SelectivityTable[2][24];
 
 void init_selectivity_table() {
-    double sel = static_cast<double>(std::clamp(UCI::options.selectivity, 10, 250));
+    static int lastSel = -1;
+    static int lastThreads = -1;
+    int sel = std::clamp(UCI::options.selectivity, 10, 250);
     int threads = std::max(1, UCI::options.threads);
+    if (sel == lastSel && threads == lastThreads) {
+        return;
+    }
+    lastSel = sel;
+    lastThreads = threads;
     // Dragon 0x140046bd0: Selectivity_eff = Selectivity + (5 / ln(2)) * ln(Threads)
-    double selEff = sel + 7.213475204444817 * std::log(static_cast<double>(threads));
+    double selEff = static_cast<double>(sel) + 7.213475204444817 * std::log(static_cast<double>(threads));
     double scale = 150.0 / selEff;
 
     // Dragon base LMP lookup table at Selectivity = 150 for half-ply depths 0..23
@@ -161,6 +168,7 @@ void Search::clear_history() {
 }
 
 void Search::start(Board& board, const SearchLimits& lim) {
+    startTime = std::chrono::steady_clock::now();
     limits = lim;
     stopped = false;
     completedDepth = 0;
@@ -191,7 +199,6 @@ void Search::start(Board& board, const SearchLimits& lim) {
     }
 
     init_time_management(board.side_to_move());
-    startTime = std::chrono::steady_clock::now();
 
     if (threadId == 0 && !standalone && !limits.infinite && Book::book.is_loaded()) {
         Move bookMove = Book::book.probe(board);
@@ -246,40 +253,40 @@ void Search::init_time_management(Color us) {
     int inc = limits.inc[us];
     int safeTime = std::max(1, time_left - moveOverhead);
 
-    if (time_left <= 0 || safeTime <= 10) {
+    if (time_left <= 0 || safeTime <= 20) {
         emergencyMode = true;
         optimumTime = 1;
-        maximumTime = std::min(safeTime, 5);
+        maximumTime = 1;
         baseOptimumTime = optimumTime;
         return;
     }
 
-    if (time_left < 500) {
+    if (time_left < 600) {
         emergencyMode = true;
-        optimumTime = std::clamp(safeTime / 18, 1, safeTime);
-        maximumTime = std::clamp(safeTime / 8, optimumTime, safeTime);
+        optimumTime = std::clamp(safeTime / 30 + inc / 4, 1, std::max(1, safeTime / 8));
+        maximumTime = std::clamp(safeTime / 10 + inc / 2, optimumTime, std::max(1, safeTime - 40));
         baseOptimumTime = optimumTime;
         return;
     } else if (time_left < 2000) {
         emergencyMode = true;
-        optimumTime = std::clamp(safeTime / 16 + inc / 2, 1, safeTime);
-        maximumTime = std::clamp(safeTime / 7 + inc / 2, optimumTime, safeTime);
+        optimumTime = std::clamp(safeTime / 24 + inc / 2, 1, std::max(1, safeTime / 5));
+        maximumTime = std::clamp(safeTime / 8 + inc * 2 / 3, optimumTime, std::max(1, safeTime - 60));
         baseOptimumTime = optimumTime;
         return;
-    } else if (time_left < 5000) {
+    } else if (time_left <= 6000) {
         emergencyMode = false;
-        optimumTime = std::clamp(safeTime / 16 + inc * 2 / 3, 1, std::max(1, safeTime - 50));
-        maximumTime = std::clamp(safeTime / 7 + inc, optimumTime, std::max(1, safeTime - 25));
+        optimumTime = std::clamp(safeTime / 32 + inc * 2 / 3, 1, std::max(1, safeTime / 4));
+        maximumTime = std::clamp(optimumTime * 2 + inc / 2, optimumTime, std::min(safeTime / 5 + inc, std::max(1, safeTime - 60)));
         baseOptimumTime = optimumTime;
         return;
     }
 
     int moves_to_go = limits.movestogo > 0 ? limits.movestogo : (inc > 0 ? 34 : 44);
     optimumTime = safeTime / moves_to_go + inc * 3 / 4;
-    maximumTime = std::min(safeTime / 4, optimumTime * 3);
+    maximumTime = std::min(safeTime / 4, optimumTime * 2 + inc);
 
     optimumTime = std::min(optimumTime, std::max(1, safeTime - 100));
-    maximumTime = std::min(maximumTime, std::max(1, safeTime - 50));
+    maximumTime = std::min(maximumTime, std::max(1, safeTime - 60));
 
     optimumTime = std::clamp(optimumTime, std::min(50, safeTime), safeTime);
     maximumTime = std::clamp(maximumTime, optimumTime, safeTime);
@@ -895,8 +902,9 @@ void Search::iterative_deepening(Board& board) {
 
                         positionComplexity = std::clamp(complexity, 10, 100);
 
-                        double complexityFactor = 0.75 + (positionComplexity / 200.0);
-                        int adjustedOptimum = static_cast<int>(baseOptimumTime * complexityFactor) + failLowExtension;
+                        double complexityFactor = std::clamp(0.75 + (positionComplexity / 250.0), 0.75, 1.15);
+                        int failCap = (baseOptimumTime < 300) ? (baseOptimumTime / 3) : baseOptimumTime;
+                        int adjustedOptimum = static_cast<int>(baseOptimumTime * complexityFactor) + std::min(failLowExtension, failCap);
                         optimumTime = std::min(maximumTime, adjustedOptimum);
                     }
 
@@ -974,20 +982,22 @@ void Search::iterative_deepening(Board& board) {
                                 break;
                             }
 
-                            if (rootDepth >= 6 && !recentBigChange) {
+                            if (rootDepth >= 5 && !recentBigChange) {
                                 if (bestMoveStability >= 5 && pvStability >= 3 && scoreStable &&
-                                    elapsed > effectiveOptimum * 0.6) {
+                                    elapsed > effectiveOptimum * 0.50) {
                                     break;
                                 }
 
                                 if (bestMoveStability >= 4 && scoreStable &&
-                                    elapsed > effectiveOptimum * 0.7) {
+                                    elapsed > effectiveOptimum * 0.56) {
                                     break;
                                 }
 
-                                if (!failingLow && elapsed > effectiveOptimum * 0.85) {
+                                if (!failingLow && elapsed > effectiveOptimum * 0.62) {
                                     break;
                                 }
+                            } else if (rootDepth >= 5 && !failingLow && elapsed > effectiveOptimum * 0.74) {
+                                break;
                             }
                         } else {
                             int matePlies = VALUE_MATE - std::abs(score);
@@ -1025,7 +1035,7 @@ void Search::iterative_deepening(Board& board) {
                     std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count()
                 );
 
-                if ((rootDepth >= 4 && elapsed >= optimumTime) || elapsed >= maximumTime / 2) {
+                if (elapsed >= optimumTime || (rootDepth >= 2 && elapsed >= maximumTime / 3)) {
                     break;
                 }
 
@@ -1059,8 +1069,9 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
     TT.prefetch(board.key());
 
-    const U64 nodeMask = ((limits.nodes > 0 && limits.nodes < 16384) ||
-                          (maximumTime > 0 && maximumTime <= 300)) ? 255 : 1023;
+    const U64 nodeMask = (maximumTime > 0 && maximumTime <= 150) ? 63 :
+                          ((limits.nodes > 0 && limits.nodes < 16384) ||
+                           (maximumTime > 0 && maximumTime <= 400)) ? 255 : 1023;
     if (UNLIKELY((searchStats.nodes & nodeMask) == 0)) {
         check_time();
     }
@@ -1299,9 +1310,9 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
     // Safe Razoring
     if (!pvNode && !inCheck && !usIsBareKing && !ourAdvancedPawns && !opponentJustEvadedCheck &&
-        depth <= ((rootDepth >= 11 && ply >= 1) ? 3 : 1) * ONE_PLY &&
+        depth <= ((ply >= 2) ? 3 : 1) * ONE_PLY &&
         ss->excludedMove == MOVE_NONE && std::abs(alpha) < VALUE_MATE_IN_MAX_PLY) {
-        int razorMarg = (plyDepth == 1) ? ((rootDepth >= 11 && ply >= 1) ? 260 : 450)
+        int razorMarg = (plyDepth == 1) ? ((ply >= 2) ? 260 : 450)
                       : (plyDepth == 2) ? 420 : 600;
         if (correctedStaticEval + razorMarg <= alpha) {
             int qVal = qsearch_impl<false>(board, alpha, alpha + 1, 0);
@@ -1323,12 +1334,20 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
         }
     }
 
-    int maxRfpDepth = ((rootDepth >= 11 && ply >= 1) ? 11 : RFP_MAX_DEPTH) * ONE_PLY;
+    const bool highDrawLikely = (NNUE::network_version() >= 8) && !pvNode && !inCheck &&
+                                board.halfmove_clock() >= 24 && board.is_nnue_cached() &&
+                                board.cached_nnue_draw_pct() >= 75 && std::abs(correctedStaticEval) < 50 &&
+                                !enemy7thPawns && !ourQueenUnderAttack;
+
+    int maxRfpDepth = ((ply >= 2) ? 11 : RFP_MAX_DEPTH) * ONE_PLY;
     if (!pvNode && !inCheck && !usIsBareKing && !enemy7thPawns && !ourQueenUnderAttack && depth <= maxRfpDepth && depth >= 1
         && ss->excludedMove == MOVE_NONE) {
         int rfpMarg = (85 * depth / ONE_PLY) - (improving ? 30 : 0);
-        if (rootDepth >= 11 && ply >= 1) {
+        if (ply >= 2) {
             rfpMarg -= (22 * depth) / ONE_PLY;
+        }
+        if (highDrawLikely) {
+            rfpMarg -= 20;
         }
 
         if (correctedStaticEval - rfpMarg >= beta
@@ -1337,7 +1356,7 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
             // Depth/Ply-Gated Relaxation: protect near-root tactical sacrifices (ply <= 2),
             // but unlock Dragon-style unrestricted RFP deep in the search tree (ply >= 3).
             bool kingRingUnderHeavyAttack = (ply <= 2) && (wasInCheckPrevTurn || opponentJustEvadedCheck || enemyQueenNearExposedKing);
-            if (!kingRingUnderHeavyAttack && (rootDepth <= 10 || ply <= 1) && previousMove != MOVE_NONE) {
+            if (!kingRingUnderHeavyAttack && ply <= 1 && previousMove != MOVE_NONE) {
                 Square prevTo = previousMove.to();
                 Piece prevPc = board.piece_on(prevTo);
                 if (prevPc != NO_PIECE && color_of(prevPc) == enemy) {
@@ -1352,7 +1371,7 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
                     }
                 }
             }
-            if (!kingRingUnderHeavyAttack && depth >= 2 * ONE_PLY && (rootDepth <= 10 || ply <= 1)) {
+            if (!kingRingUnderHeavyAttack && depth >= 2 * ONE_PLY && ply <= 1) {
                 Square ourKSq = board.king_square(us);
                 Bitboard ourKingRing = king_attacks_bb(ourKSq) | square_bb(ourKSq);
                 Bitboard occ = board.pieces();
@@ -1380,7 +1399,7 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
     int nmpEvalThresh = (depth >= 6 * ONE_PLY) ? (beta - 9 * depth + 108) : beta;
     if (!pvNode && ply >= 2 && !inCheck && !enemy7thPawns &&
-        (!enemyQueenNearExposedKing || (rootDepth >= 11 && ply >= 2)) &&
+        (!enemyQueenNearExposedKing || ply >= 2) &&
         correctedStaticEval >= nmpEvalThresh && depth >= NULL_MOVE_MIN_DEPTH * ONE_PLY &&
         (!ttHit || ttScore == VALUE_NONE || ttScore >= beta || correctedStaticEval >= ttScore) &&
         hasNonPawnMaterial && !doubleNullMove && ply >= nmpMinPly && ss->excludedMove == MOVE_NONE) {
@@ -1539,8 +1558,8 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
     size_t rootMoveIdx = 0;
     Move m;
-    const bool deepNonRoot = (rootDepth >= 11 && ply >= 1);
-    const bool deepFastMode = (rootDepth >= 11 && ply >= 2 && !pvNode);
+    const bool deepNonRoot = (ply >= 1);
+    const bool deepFastMode = (ply >= 2 && !pvNode);
 
     Bitboard enemyQueensNode = board.pieces(enemy, QUEEN);
     Bitboard ourQAttackersNode = EMPTY_BB;
@@ -1807,7 +1826,7 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
                             }
                         }
                     }
-                    int maxFutilDepth = ((rootDepth >= 11) ? 11 : FUTILITY_MAX_DEPTH) * ONE_PLY;
+                    int maxFutilDepth = ((ply >= 2) ? 11 : FUTILITY_MAX_DEPTH) * ONE_PLY;
                     if (!usIsBareKing && lmrHalfDepth <= maxFutilDepth && depth >= 1) {
                         // Dragon 0x140041921: FutilityValue = static_eval + 32 * rem_depth + 112 (with -30 on tacticalRazor)
                         int futilMarg = 32 * std::max(1, lmrHalfDepth) + 112 + (improving ? 0 : 20);
@@ -2049,6 +2068,10 @@ int Search::search_impl(Board& board, int alpha, int beta, int depth, bool cutNo
 
                 if (mateThreat) {
                     reduction /= LMR_NMP_THREAT_DIVISOR;
+                }
+
+                if (highDrawLikely && !givesCheck && !isTacticalQuiet && !mateThreat) {
+                    reduction += ONE_PLY;
                 }
 
                 if (inViolentSequence) {
@@ -2464,8 +2487,9 @@ int Search::qsearch_impl(Board& board, int alpha, int beta, int qsDepth, Square 
     PROFILE_FUNCTION();
     ++searchStats.nodes;
 
-    const U64 nodeMask = ((limits.nodes > 0 && limits.nodes < 16384) ||
-                          (maximumTime > 0 && maximumTime <= 300)) ? 255 : 1023;
+    const U64 nodeMask = (maximumTime > 0 && maximumTime <= 150) ? 63 :
+                          ((limits.nodes > 0 && limits.nodes < 16384) ||
+                           (maximumTime > 0 && maximumTime <= 400)) ? 255 : 1023;
     if (UNLIKELY((searchStats.nodes & nodeMask) == 0)) {
         check_time();
     }

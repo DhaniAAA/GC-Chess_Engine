@@ -21,6 +21,7 @@ struct Config {
     bool staticEval = false;
     bool stratified = false;
     bool egDelay = false;
+    bool emitWeight = false;
     std::string inputPath = "";
     std::string fenFile = "";
     std::string outputPath = "data/selfplay.txt";

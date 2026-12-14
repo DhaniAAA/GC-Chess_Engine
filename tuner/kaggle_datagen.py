@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import json
@@ -6,6 +7,7 @@ import signal
 import subprocess
 import tarfile
 import argparse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Pastikan output encoding aman di semua sistem operasi
@@ -40,7 +42,7 @@ NNUE_FILE      = "gc.nnue"          # Nama / path fallback file bobot NNUE hasil
 
 # 🌟 FITUR PENGGABUNGAN FILE (MERGE)
 AUTO_MERGE     = True         # True = Gabungkan seluruh chunk jadi 1 file tunggal
-MERGED_NAME    = "dataset_all.txt" # Nama file hasil penggabungan
+MERGED_NAME    = None         # None = otomatis dataset_YYYY-MM-DD.txt sesuai tanggal awal run
 REMOVE_CHUNKS  = True         # True = Hapus chunk-chunk kecil setelah di-merge agar rapi
 
 # Lokasi output folder (otomatis mendeteksi Kaggle / Colab / lokal)
@@ -154,7 +156,8 @@ class KaggleDatagenManager:
                  endgame_ratio: float = ENDGAME_RATIO,
                  endgame_nodes: int | None = ENDGAME_NODES,
                  max_score: int | None = MAX_SCORE,
-                 win_adj: int | None = WIN_ADJ):
+                 win_adj: int | None = WIN_ADJ,
+                 hf_dir: str | None = None):
 
         self.engine_path = Path(engine_path)
         self.total_games = total_games
@@ -169,6 +172,7 @@ class KaggleDatagenManager:
         self.auto_merge = auto_merge
         self.merged_name = merged_name
         self.remove_chunks = remove_chunks
+        self.run_date = None
         self.hf_repo = hf_repo
         self.hf_token = hf_token
 
@@ -180,6 +184,7 @@ class KaggleDatagenManager:
         self.endgame_nodes = endgame_nodes if (endgame_nodes and endgame_nodes > 0) else nodes
         self.max_score = max_score
         self.win_adj = win_adj
+        self.hf_dir = hf_dir.strip("/") if hf_dir else None
         
         if not self.hf_token:
             try:
@@ -204,18 +209,38 @@ class KaggleDatagenManager:
         self.stop_requested = True
 
     def load_state(self) -> dict:
-        if self.state_file.exists():
-            try:
-                with open(self.state_file, "r") as f:
-                    return json.load(f)
-            except Exception as e:
-                print(f"[WARN] Gagal membaca state file ({e}), membuat state baru.")
-        return {
+        wib_today = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+        state = {
             "completed_games": 0,
             "total_positions": 0,
             "batches_completed": 0,
-            "chunks": []
+            "chunks": [],
+            "run_date": wib_today,
+            "hf_dir": self.hf_dir or f"data/{wib_today}",
         }
+        if self.state_file.exists():
+            try:
+                with open(self.state_file, "r") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    if loaded.get("run_date"):
+                        state["run_date"] = str(loaded["run_date"])
+                    elif loaded.get("hf_dir"):
+                        m = re.search(r"(\d{4}-\d{2}-\d{2})$", str(loaded["hf_dir"]).strip("/"))
+                        if m:
+                            state["run_date"] = m.group(1)
+                    # Pertahankan hf_dir awal jika user tidak memaksa override --hf-dir
+                    if not self.hf_dir and loaded.get("hf_dir"):
+                        state["hf_dir"] = str(loaded["hf_dir"]).strip("/")
+                    elif not self.hf_dir:
+                        state["hf_dir"] = f"data/{state['run_date']}"
+                    for k in ("completed_games", "total_positions", "batches_completed", "chunks"):
+                        if k in loaded:
+                            state[k] = loaded[k]
+                    return state
+            except Exception as e:
+                print(f"[WARN] Gagal membaca state file ({e}), membuat state baru.")
+        return state
 
     def save_state(self, state: dict):
         temp_file = self.state_file.with_suffix(".tmp")
@@ -223,22 +248,57 @@ class KaggleDatagenManager:
             json.dump(state, f, indent=2)
         temp_file.replace(self.state_file)
 
-    def upload_to_hf(self, file_path: Path):
+    def upload_to_hf(self, file_path: Path, hf_dir: str | None = None) -> bool:
         if not self.hf_repo or not self.hf_token:
-            return
+            return False
+        target_dir = (hf_dir or self.hf_dir or "data").strip("/")
+        remote_path = f"{target_dir}/{file_path.name}"
         try:
             from huggingface_hub import HfApi
             api = HfApi()
             api.upload_file(
                 path_or_fileobj=str(file_path),
-                path_in_repo=f"data/{file_path.name}",
+                path_in_repo=remote_path,
                 repo_id=self.hf_repo,
                 repo_type="dataset",
                 token=self.hf_token
             )
-            print(f"[CLOUD BACKUP] Berhasil sync {file_path.name} ke HuggingFace: {self.hf_repo}")
+            print(f"[CLOUD BACKUP] Berhasil sync {remote_path} ke HuggingFace: {self.hf_repo}")
+            return True
         except Exception as e:
-            print(f"[CLOUD BACKUP ERROR] Gagal sync ke HuggingFace: {e}")
+            print(f"[CLOUD BACKUP ERROR] Gagal sync {remote_path} ke HuggingFace: {e}")
+            return False
+
+    def cleanup_hf_chunks(self, hf_dir: str):
+        if not self.hf_repo or not self.hf_token:
+            return
+        target_dir = hf_dir.strip("/")
+        try:
+            from huggingface_hub import HfApi, CommitOperationDelete
+            api = HfApi()
+            entries = api.list_repo_tree(
+                repo_id=self.hf_repo,
+                repo_type="dataset",
+                path_in_repo=target_dir,
+                token=self.hf_token,
+            )
+            chunk_paths = [
+                entry.path for entry in entries
+                if re.search(r"(?:^|/)chunk_\d+\.txt$", entry.path)
+            ]
+            if not chunk_paths:
+                return
+            ops = [CommitOperationDelete(path_in_repo=p) for p in sorted(chunk_paths)]
+            api.create_commit(
+                repo_id=self.hf_repo,
+                repo_type="dataset",
+                operations=ops,
+                commit_message=f"Clean up {len(ops)} chunk files in {target_dir} after merged upload",
+                token=self.hf_token,
+            )
+            print(f"[CLOUD CLEANUP] Menghapus {len(ops)} file chunk di HuggingFace ({target_dir}/chunk_*.txt) karena file gabungan sudah ter-upload.")
+        except Exception as e:
+            print(f"[CLOUD CLEANUP ERROR] Gagal menghapus chunk di HuggingFace ({target_dir}): {e}")
 
     @staticmethod
     def _quote_path(p: str | Path) -> str:
@@ -387,8 +447,9 @@ class KaggleDatagenManager:
         chunks = sorted(self.output_dir.glob("chunk_*.txt"))
         if not chunks:
             return None
-        
-        merged_path = self.output_dir / self.merged_name
+
+        merged_filename = self.merged_name or f"dataset_{self.run_date or datetime.now(timezone(timedelta(hours=7))).strftime('%Y-%m-%d')}.txt"
+        merged_path = self.output_dir / merged_filename
         print(f"\n[MERGE] Menggabungkan {len(chunks)} file chunk ke dalam 1 file: {merged_path.name}...")
         
         total_lines = 0
@@ -411,11 +472,13 @@ class KaggleDatagenManager:
         return merged_path
 
     def compress_all(self):
-        tar_path = self.output_dir / "gc_nnue_dataset.tar.gz"
+        date_tag = self.run_date or datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+        tar_path = self.output_dir / f"gc_nnue_dataset_{date_tag}.tar.gz"
         print(f"\n[ARCHIVE] Mengompres dataset ke {tar_path.name}...")
         try:
             with tarfile.open(tar_path, "w:gz") as tar:
-                merged_file = self.output_dir / self.merged_name
+                merged_filename = self.merged_name or f"dataset_{date_tag}.txt"
+                merged_file = self.output_dir / merged_filename
                 if merged_file.exists():
                     tar.add(merged_file, arcname=merged_file.name)
                 for chunk in sorted(self.output_dir.glob("chunk_*.txt")):
@@ -430,6 +493,13 @@ class KaggleDatagenManager:
 
     def start(self):
         state = self.load_state()
+        self.run_date = state["run_date"]
+        if not self.merged_name:
+            self.merged_name = f"dataset_{self.run_date}.txt"
+        hf_dir = state["hf_dir"]
+        # Kunci tanggal awal run di state file agar pergantian hari tidak memindahkan folder
+        self.save_state(state)
+
         print("="*65)
         print("          GC-CHESS-ENGINE MASSIVE DATAGEN WORKER          ")
         print("="*65)
@@ -440,6 +510,8 @@ class KaggleDatagenManager:
         print(f"Phase Mode    : {'Stratified (40/40/20) + egdelay' if self.stratified else 'Uniform'} | minpieces={self.min_pieces}")
         print(f"Endgame Seeds : {self.endgame_seeds or 'None'} (ratio={self.endgame_ratio:.0%})")
         print(f"Auto-Merge    : {'Aktif (' + self.merged_name + ')' if self.auto_merge else 'Nonaktif'}")
+        if self.hf_repo:
+            print(f"HF Target Dir : {self.hf_repo} -> {hf_dir}/")
         print(f"Time Guard    : Maksimal {self.max_runtime_seconds / 3600:.2f} Jam")
         print(f"Posisi Awal   : {state['total_positions']:,} dari {state['completed_games']:,} games")
         print("="*65)
@@ -484,7 +556,7 @@ class KaggleDatagenManager:
             self.save_state(state)
 
             if self.hf_repo and self.hf_token:
-                self.upload_to_hf(chunk_path)
+                self.upload_to_hf(chunk_path, hf_dir=hf_dir)
 
             print(f"[TOTAL PROGRESS] {state['completed_games']:,}/{self.total_games:,} games "
                   f"({state['total_positions']:,} quiet positions) | Berjalan: {elapsed/3600:.2f} jam")
@@ -492,8 +564,14 @@ class KaggleDatagenManager:
             batch_idx += 1
 
         # Gabungkan semua file jika auto_merge aktif
+        merged_path = None
         if self.auto_merge:
-            self.merge_all()
+            merged_path = self.merge_all()
+
+        # Upload file gabungan ke folder tanggal awal di HuggingFace, lalu hapus chunk_* di HF
+        if merged_path and merged_path.exists() and self.hf_repo and self.hf_token:
+            if self.upload_to_hf(merged_path, hf_dir=hf_dir):
+                self.cleanup_hf_chunks(hf_dir)
 
         # Kompresi arsip
         self.compress_all()
@@ -524,9 +602,11 @@ def main():
     parser.add_argument("--max-score", type=int, default=MAX_SCORE, help="Override maxscore engine")
     parser.add_argument("--win-adj", type=int, default=WIN_ADJ, help="Override ambang winadj cp engine")
     parser.add_argument("--no-merge", action="store_true", help="Jangan gabungkan chunk jadi 1 file")
+    parser.add_argument("--merged-name", type=str, default=MERGED_NAME, help="Nama file hasil merge (default dataset_YYYY-MM-DD.txt sesuai tanggal awal run)")
     parser.add_argument("--keep-chunks", action="store_true", help="Jangan hapus file chunk setelah di-merge")
     parser.add_argument("--hf-repo", type=str, default=HF_REPO)
     parser.add_argument("--hf-token", type=str, default=HF_TOKEN)
+    parser.add_argument("--hf-dir", type=str, default=None, help="Subfolder target di HuggingFace (default data/YYYY-MM-DD sesuai tanggal awal datagen)")
 
     # parse_known_args agar aman dijalankan langsung di sel Kaggle / Jupyter
     args, _ = parser.parse_known_args()
@@ -542,6 +622,7 @@ def main():
         use_nnue=not args.no_nnue,
         nnue_file=args.nnue,
         auto_merge=not args.no_merge,
+        merged_name=args.merged_name,
         remove_chunks=not args.keep_chunks,
         hf_repo=args.hf_repo,
         hf_token=args.hf_token,
@@ -553,6 +634,7 @@ def main():
         endgame_nodes=args.eg_nodes,
         max_score=args.max_score,
         win_adj=args.win_adj,
+        hf_dir=args.hf_dir,
     )
     runner.start()
 

@@ -30,6 +30,7 @@ struct StateInfo {
     // Lazy NNUE accumulator state (fields from accComputed onward are skipped in do_move memcpy)
     bool accComputed;
     bool nnueCached;
+    uint8_t nnueDrawPct;
     int32_t nnueScore;
     NNUE::DirtyPiece dirty;
     StateInfo* previous;
@@ -97,8 +98,10 @@ public:
     }
     bool is_nnue_cached() const { return st->nnueCached; }
     int32_t cached_nnue_score() const { return st->nnueScore; }
-    void set_nnue_cache(int32_t score) const {
+    uint8_t cached_nnue_draw_pct() const { return st->nnueDrawPct; }
+    void set_nnue_cache(int32_t score, uint8_t drawPct = 0) const {
         st->nnueScore = score;
+        st->nnueDrawPct = drawPct;
         st->nnueCached = true;
     }
 

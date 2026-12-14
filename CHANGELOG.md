@@ -4,6 +4,39 @@ All notable changes to GC-Engine will be documented in this file.
 
 ---
 
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- **GCNNUE08 NNUE Architecture** (`gc.nnue`, `8,107,176` bytes, backward compatible with `GCNNUE07`):
+  - Non-incremental `Threat1536` bank (`int8_t`, YMM-register accumulation) for `(LVA-attacked, hanging)` piece-square threats.
+  - Audited 32 leaf tactical features (`extract_threat_indices_and_tac32_v8`) including hanging/LVA counts, king-zone attackers, safe mobility, advanced passed pawns, and minor-piece imbalance.
+  - 2D phase + queen output buckets (`16 = 8 × 2`), `PSQT[16]`, and sparse `544 → 64 → 64 → 2` Deep MLP with zero-cost training factorizers.
+  - Adaptive `AVX-512 VNNI` dense FC1 path (`totalNnz > 64`) and `uint32` NNZ sparse block skipping (`AVX2` safe-pair + scalar), plus vectorized Pairwise SCReLU (`0 cp` parity across all backends).
+  - Exposes `DrawGate` (`pDraw`) to gated RFP/LMR pruning in `GCNNUE08`.
+- **Training & Evaluation Pipeline (`tuner/train_nnue.py`)**:
+  - Fused CUDA FP16 `decode_v8_kernel` and ultra-compact 33-byte in-memory board layout.
+  - Trained on `230,410,174` unique positions (`batch_size = 131,072`, 25 epochs, best val loss `0.47025`).
+
+### Fixed & Changed
+
+- **Search & Bullet Time Management (`src/search.cpp`, `include/uci.hpp`)**:
+  - Tuned default UCI `Reduction` to `10`, cached `Selectivity` lookup tables, replaced `rootDepth >= 11` pruning cliff with `ply`-based guards, and balanced bullet time cutoff / emergency stop handling (`0` timeouts across 100 gauntlet games).
+- **Evaluation Fast Path & Syzygy Cache (`src/eval.cpp`, `include/tablebase.hpp`)**:
+  - Fast-path `is_known_draw` check before NNUE evaluation and cached NNUE score/draw lookup.
+- **Gauntlet Tooling (`run_gauntlet.bat`, `calculate_elo.py`)**:
+  - Updated to 20 games per opponent (`100` games total) with regex `Elo-XXXX` opponent parsing; gauntlet result `63.0 / 100` (**Est. `3130 ± 71 ELO`**).
+
+---
+
+## [1.3.0] - 2026-12-03
+
+### Added
+
+- Released `GCNNUE07` King-Bucket `HalfKA` + `PSQT[8]` + 8-Bucket Deep MLP (`544 → 32 → 32 → 2`) + `DrawGate`, FinnyTable caching, and CUDA FP16 trainer (`Est. 2701 ± 129 ELO`).
+
+---
+
 ## [1.2.1] - 2026-09-15
 
 ### Fixed

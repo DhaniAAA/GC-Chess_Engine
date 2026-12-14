@@ -82,6 +82,9 @@ bool probe_kpk(const Board& board);
 bool eval_kpk(const Board& board, int& outScore);
 
 inline bool is_known_draw(const Board& board) {
+    if (popcount(board.pieces()) > 4) {
+        return false;
+    }
     int whitePawns = popcount(board.pieces(WHITE, PAWN));
     int blackPawns = popcount(board.pieces(BLACK, PAWN));
     int whiteKnights = popcount(board.pieces(WHITE, KNIGHT));
@@ -133,7 +136,7 @@ inline int scale_factor(const Board& board) {
     int scale = 128;
 
     // Opposite-colored bishops endgame scaling (pure KB+P vs KB+P)
-    if (board.pieces(KNIGHT) == 0 && board.pieces(ROOK) == 0 && board.pieces(QUEEN) == 0) {
+    if ((board.pieces(KNIGHT) | board.pieces(ROOK) | board.pieces(QUEEN)) == 0) {
         int wb = popcount(board.pieces(WHITE, BISHOP));
         int bb = popcount(board.pieces(BLACK, BISHOP));
         if (wb == 1 && bb == 1) {
