@@ -36,7 +36,7 @@
 - **Calibrated WDL & Search Hook**: Trains with 3-class WDL likelihood + tactical-delta sample weights (`datagen ... tweight`), exposing `pDraw` (`cached_nnue_draw_pct()`) to gated RFP/LMR in `GCNNUE08`.
 
 <p align="center">
-  <img src="docs/gcnnue07-architecture.svg" alt="GCNNUE07 Legacy Reference Diagram (see Key Architectural Pillars for GCNNUE08)" width="100%">
+  <img src="docs/gcnnue08-architecture.svg" alt="GCNNUE08 Neural Network Architecture" width="100%">
 </p>
 
 ### Key Architectural Pillars
@@ -181,7 +181,7 @@ GC-Chess_Engine/
 ├── run_sprt.bat                # Cutechess SPRT regression runner
 ├── docs/                       # Logo, architecture flowchart & pipeline SVG diagrams
 │   ├── logo.svg
-│   ├── gcnnue07-architecture.svg
+│   ├── gcnnue08-architecture.svg
 │   └── training-pipeline.svg
 ├── include/                    # 23 × .hpp headers (bitboard, board, nnue, search, tt, uci, ...)
 ├── src/                        # 18 × .cpp engine modules + Fathom tablebase integration
